@@ -118,6 +118,7 @@ impl Agent {
             base_url: self.config.base_url.clone(),
             api_key: self.config.api_key(),
             model: self.config.model.clone(),
+            headers: self.config.headers.clone(),
         };
         let tools = self.tool_definitions();
         let max_rounds = self.config.max_tool_rounds.max(1);

@@ -52,6 +52,8 @@ pub struct Config {
     pub hooks: Vec<HookConfig>,
     #[serde(default = "default_max_tool_output_bytes")]
     pub max_tool_output_bytes: usize,
+    #[serde(default)]
+    pub headers: HashMap<String, String>,
 }
 
 fn default_base_url() -> String {
@@ -92,6 +94,7 @@ impl Default for Config {
             mcp_servers: Vec::new(),
             hooks: Vec::new(),
             max_tool_output_bytes: default_max_tool_output_bytes(),
+            headers: HashMap::new(),
         }
     }
 }
@@ -131,6 +134,12 @@ impl Config {
         if let Ok(value) = std::env::var("TINY_AGENT_SYSTEM") {
             config.system = value;
         }
+        if let Ok(value) = std::env::var("TINY_AGENT_HEADERS")
+            && !value.trim().is_empty()
+            && let Ok(map) = serde_json::from_str::<HashMap<String, String>>(value.trim())
+        {
+            config.headers.extend(map);
+        }
         if let Ok(value) = std::env::var("TINY_AGENT_EXTENSIONS")
             && !value.trim().is_empty()
         {
@@ -150,10 +159,10 @@ impl Config {
 
     pub fn api_key(&self) -> String {
         if !self.api_key.trim().is_empty() {
-            return self.api_key.trim().to_owned();
+            return clean_env_value(&self.api_key);
         }
         std::env::var(&self.api_key_env)
-            .map(|value| value.trim().to_owned())
+            .map(|value| clean_env_value(&value))
             .unwrap_or_default()
     }
 
@@ -170,6 +179,15 @@ impl Config {
             })
             .collect()
     }
+}
+
+fn clean_env_value(value: &str) -> String {
+    value
+        .trim()
+        .trim_matches('"')
+        .trim_matches('\'')
+        .trim()
+        .to_owned()
 }
 
 pub fn home_dir() -> PathBuf {

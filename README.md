@@ -40,7 +40,8 @@ Requirements: Rust (edition 2024, 1.88+). Node/Python only if your own extension
   ],
   "hooks": [
     { "event": "before_turn", "command": "node", "args": ["hook.js"], "timeout_ms": 5000 }
-  ]
+  ],
+  "headers": { "x-opencode-session": "tiny-agent" }
 }
 ```
 
@@ -49,7 +50,10 @@ Environment overrides:
 - `TINY_AGENT_HOME` (default `~/.tiny-agent`)
 - `TINY_AGENT_BASE_URL`, `TINY_AGENT_MODEL`, `TINY_AGENT_API_KEY`, `TINY_AGENT_API_KEY_ENV`
 - `TINY_AGENT_SYSTEM`
+- `TINY_AGENT_HEADERS` (JSON object of extra provider headers, e.g. `{"x-opencode-session":"tiny-agent"}`)
 - `TINY_AGENT_EXTENSIONS` (`;` on Windows, `:` on Unix)
+
+Environment API keys are trimmed of surrounding whitespace and quotes (PowerShell env files sometimes include quotes).
 
 ## Commands
 

@@ -14,6 +14,7 @@ pub struct Provider {
     pub base_url: String,
     pub api_key: String,
     pub model: String,
+    pub headers: std::collections::HashMap<String, String>,
 }
 
 pub fn chat_url(base_url: &str) -> String {
@@ -43,6 +44,11 @@ pub fn stream_chat(
     }
     let mut request =
         ureq::post(&chat_url(&provider.base_url)).set("content-type", "application/json");
+    for (key, value) in &provider.headers {
+        if !key.eq_ignore_ascii_case("content-type") && !key.eq_ignore_ascii_case("authorization") {
+            request = request.set(key, value);
+        }
+    }
     if !provider.api_key.trim().is_empty() {
         request = request.set(
             "authorization",

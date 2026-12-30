@@ -10,7 +10,7 @@ use crate::config::Config;
 use crate::hooks;
 use crate::job;
 use crate::manifest::{ToolManifest, ToolSet};
-use crate::mcp::{self, McpTool};
+use crate::mcp::{McpPool, McpTool};
 use crate::provider::{Provider, stream_chat};
 use crate::store::{SessionStore, StoredMessage, ToolCall as StoredToolCall};
 use crate::tools::run_tool;
@@ -43,15 +43,15 @@ pub struct Agent {
     extension_dirs: Vec<PathBuf>,
     extra_dirs: Mutex<Vec<PathBuf>>,
     catalog: RwLock<Catalog>,
-    mcp_servers: Vec<crate::config::McpServerConfig>,
+    mcp_pool: McpPool,
 }
 
 impl Agent {
     pub fn new(config: Config, home: PathBuf) -> Result<Self, String> {
         let extension_dirs = config.extension_paths(&home);
         let manifests = ToolSet::load(&extension_dirs)?;
-        let mcp_servers = config.mcp_servers.clone();
-        let (mcp_tools, errors) = mcp::discover_tools(&mcp_servers);
+        let mcp_pool = McpPool::new(config.mcp_servers.clone());
+        let (mcp_tools, errors) = mcp_pool.discover_tools();
         for error in errors {
             eprintln!("warning: {error}");
         }
@@ -66,7 +66,7 @@ impl Agent {
                 manifests,
                 mcp_tools,
             }),
-            mcp_servers,
+            mcp_pool,
         })
     }
 
@@ -151,7 +151,7 @@ impl Agent {
 
     /// Re-run MCP discovery for the configured servers.
     pub fn reload_mcp(&self) -> Vec<String> {
-        let (tools, errors) = mcp::discover_tools(&self.mcp_servers);
+        let (tools, errors) = self.mcp_pool.discover_tools();
         for error in errors {
             eprintln!("warning: {error}");
         }
@@ -228,6 +228,10 @@ impl Agent {
             system_parts.push(self.config.system.trim().to_owned());
         }
         system_parts.extend(hook_input.contexts);
+        let (start, omitted) = context_start(&messages, self.config.max_context_messages);
+        if omitted > 0 {
+            system_parts.push(format!("[{omitted} earlier messages omitted from context]"));
+        }
         let mut api_messages: Vec<Value> = Vec::new();
         if !system_parts.is_empty() {
             api_messages.push(json!({
@@ -235,7 +239,7 @@ impl Agent {
                 "content": system_parts.join("\n\n"),
             }));
         }
-        for message in &messages {
+        for message in &messages[start..] {
             api_messages.push(stored_to_api(message));
         }
 
@@ -244,6 +248,8 @@ impl Agent {
             api_key: self.config.api_key(),
             model: self.config.model.clone(),
             headers: self.config.headers.clone(),
+            timeout_ms: self.config.request_timeout_ms,
+            max_retries: self.config.max_retries,
         };
         let tools = self.tool_definitions();
         let max_rounds = self.config.max_tool_rounds.max(1);
@@ -343,7 +349,7 @@ impl Agent {
                 .find(|tool| tool.registered_name == name)
                 .cloned();
             if let Some(tool) = tool {
-                return match mcp::call_tool(&self.mcp_servers, &tool, arguments) {
+                return match self.mcp_pool.call_tool(&tool, arguments) {
                     Ok(text) => text,
                     Err(error) => format!("tool error: {error}"),
                 };
@@ -365,6 +371,19 @@ impl Agent {
             Err(error) => format!("tool error: {error}"),
         }
     }
+}
+
+fn context_start(messages: &[StoredMessage], max_messages: usize) -> (usize, usize) {
+    if max_messages == 0 || messages.len() <= max_messages {
+        return (0, 0);
+    }
+    let mut start = messages.len() - max_messages;
+    // Never leave an orphan tool result without the assistant call that asked
+    // for it; dropping the pair is safer than sending an invalid transcript.
+    while start < messages.len() && messages[start].role == "tool" {
+        start += 1;
+    }
+    (start, start)
 }
 
 pub fn stored_to_api(message: &StoredMessage) -> Value {
@@ -477,6 +496,28 @@ mod tests {
         assert_eq!(fs::read_to_string(path).unwrap(), text);
         assert_eq!(offload_output(&home, "echo", text.clone(), 0), text);
         let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn context_trim_does_not_leave_orphan_tool_messages() {
+        let messages = vec![
+            StoredMessage::user("hi"),
+            StoredMessage::assistant(
+                None,
+                vec![StoredToolCall {
+                    id: String::from("c1"),
+                    name: String::from("echo"),
+                    arguments: String::from("{}"),
+                }],
+            ),
+            StoredMessage::tool("c1", "echo", String::from("ok")),
+            StoredMessage::assistant(Some(String::from("done")), Vec::new()),
+        ];
+        let (start, omitted) = context_start(&messages, 2);
+        assert_eq!(omitted, 3);
+        assert_eq!(messages[start].role, "assistant");
+        assert_eq!(context_start(&messages, 0), (0, 0));
+        assert_eq!(context_start(&messages, 10), (0, 0));
     }
 
     #[test]

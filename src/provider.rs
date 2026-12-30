@@ -1,4 +1,6 @@
+use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader};
+use std::time::Duration;
 
 use serde_json::{Value, json};
 
@@ -15,6 +17,16 @@ pub struct Provider {
     pub api_key: String,
     pub model: String,
     pub headers: std::collections::HashMap<String, String>,
+    pub timeout_ms: u64,
+    pub max_retries: usize,
+}
+
+fn is_retryable(error: &str) -> bool {
+    error.starts_with("provider HTTP 429")
+        || error.starts_with("provider HTTP 5")
+        || error.starts_with("provider request failed")
+        || error.contains("timed out")
+        || error.contains("connection")
 }
 
 pub fn chat_url(base_url: &str) -> String {
@@ -32,6 +44,36 @@ pub fn stream_chat(
     tools: &[Value],
     mut on_text: impl FnMut(&str),
 ) -> Result<ChatResult, String> {
+    let attempts = provider.max_retries.saturating_add(1);
+    let mut last_error = String::new();
+    for attempt in 0..attempts {
+        let mut emitted = false;
+        let result = stream_once(provider, messages, tools, &mut |text| {
+            emitted = true;
+            on_text(text);
+        });
+        match result {
+            Ok(result) => return Ok(result),
+            Err(error) => {
+                let retryable = is_retryable(&error);
+                last_error = error;
+                if emitted || !retryable || attempt + 1 >= attempts {
+                    return Err(last_error);
+                }
+                let backoff = 200u64.saturating_mul(1u64 << attempt.min(4));
+                std::thread::sleep(Duration::from_millis(backoff.min(3000)));
+            }
+        }
+    }
+    Err(last_error)
+}
+
+fn stream_once(
+    provider: &Provider,
+    messages: &[Value],
+    tools: &[Value],
+    on_text: &mut dyn FnMut(&str),
+) -> Result<ChatResult, String> {
     let mut body = json!({
         "model": provider.model,
         "messages": messages,
@@ -42,8 +84,15 @@ pub fn stream_chat(
     {
         object.insert(String::from("tools"), Value::Array(tools.to_vec()));
     }
-    let mut request =
-        ureq::post(&chat_url(&provider.base_url)).set("content-type", "application/json");
+    let timeout = Duration::from_millis(provider.timeout_ms.max(1));
+    let agent = ureq::AgentBuilder::new()
+        .timeout_connect(timeout.min(Duration::from_secs(15)))
+        .timeout_read(timeout)
+        .timeout_write(timeout)
+        .build();
+    let mut request = agent
+        .post(&chat_url(&provider.base_url))
+        .set("content-type", "application/json");
     for (key, value) in &provider.headers {
         if !key.eq_ignore_ascii_case("content-type") && !key.eq_ignore_ascii_case("authorization") {
             request = request.set(key, value);
@@ -73,23 +122,23 @@ pub fn stream_chat(
         .to_ascii_lowercase();
     let result = if content_type.contains("text/event-stream") {
         let reader = response.into_reader();
-        parse_sse_stream(BufReader::new(reader), &mut on_text)?
+        parse_sse_stream(BufReader::new(reader), on_text)?
     } else {
         let text = response
             .into_string()
             .map_err(|error| format!("read provider response: {error}"))?;
-        parse_json_response(&text, &mut on_text)?
+        parse_json_response(&text, on_text)?
     };
     Ok(result)
 }
 
 pub fn parse_sse_stream<R: BufRead>(
     mut reader: R,
-    on_text: &mut impl FnMut(&str),
+    on_text: &mut (impl FnMut(&str) + ?Sized),
 ) -> Result<ChatResult, String> {
     let mut result = ChatResult::default();
     let mut line = String::new();
-    let mut pending_calls: std::collections::BTreeMap<u64, ToolCall> = Default::default();
+    let mut pending_calls: BTreeMap<u64, ToolCall> = Default::default();
     loop {
         line.clear();
         let read = reader
@@ -169,7 +218,7 @@ pub fn parse_sse_stream<R: BufRead>(
 
 pub fn parse_json_response(
     text: &str,
-    on_text: &mut impl FnMut(&str),
+    on_text: &mut (impl FnMut(&str) + ?Sized),
 ) -> Result<ChatResult, String> {
     let value: Value =
         serde_json::from_str(text).map_err(|error| format!("parse provider JSON: {error}"))?;
@@ -267,5 +316,14 @@ mod tests {
         let result = parse_json_response(&body, &mut |_| {}).expect("parse JSON");
         assert_eq!(result.text, "done");
         assert_eq!(result.tool_calls[0].name, "job");
+    }
+
+    #[test]
+    fn classifies_retryable_errors() {
+        assert!(is_retryable("provider HTTP 500: boom"));
+        assert!(is_retryable("provider HTTP 429: slow down"));
+        assert!(is_retryable("provider request failed: connection reset"));
+        assert!(!is_retryable("provider HTTP 401: bad key"));
+        assert!(!is_retryable("parse SSE event: bad"));
     }
 }

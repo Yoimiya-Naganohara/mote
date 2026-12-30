@@ -34,6 +34,9 @@ Requirements: Rust (edition 2024, 1.88+). Node/Python only if your own extension
   "max_tool_rounds": 16,
   "tool_timeout_ms": 30000,
   "max_tool_output_bytes": 65536,
+  "request_timeout_ms": 120000,
+  "max_retries": 2,
+  "max_context_messages": 0,
   "extensions": ["extensions"],
   "mcp_servers": [
     { "name": "files", "command": "npx", "args": ["-y", "@modelcontextprotocol/server-filesystem", "D:/work"] }
@@ -52,6 +55,9 @@ Environment overrides:
 - `TINY_AGENT_SYSTEM`
 - `TINY_AGENT_HEADERS` (JSON object of extra provider headers, e.g. `{"x-opencode-session":"tiny-agent"}`)
 - `TINY_AGENT_EXTENSIONS` (`;` on Windows, `:` on Unix)
+- `TINY_AGENT_REQUEST_TIMEOUT_MS`, `TINY_AGENT_MAX_RETRIES`, `TINY_AGENT_MAX_CONTEXT_MESSAGES`
+
+Provider retries transient failures (connection errors, timeouts, HTTP 429/5xx) with exponential backoff, only before any text was streamed. `max_context_messages` (default `0` = unlimited) trims the API view to recent messages without dropping an orphan tool result; stored sessions keep the full transcript.
 
 Environment API keys are trimmed of surrounding whitespace and quotes (PowerShell env files sometimes include quotes).
 
@@ -129,7 +135,7 @@ Each hook gets sanitized environment plus `TINY_AGENT_HOME` and `TINY_AGENT_SESS
 
 ## MCP
 
-Configure `mcp_servers` in `config.json`. On startup the agent handshakes each server, lists its tools, and registers them as `mcp__<server>__<tool>`. Model calls start a short-lived session, call `tools/call`, and clean up the server process. Missing/failed servers print a warning and do not block the agent.
+Configure `mcp_servers` in `config.json`. On startup the agent handshakes each server, lists its tools, and registers them as `mcp__<server>__<tool>`. Sessions are kept alive per server and reused across calls (a failed request evicts the session and reconnects once); processes are killed when the agent exits. Missing/failed servers print a warning and do not block the agent; `reload` in `serve` re-discovers tools.
 
 ## Background jobs
 

@@ -1,7 +1,8 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -18,7 +19,6 @@ pub struct McpSession {
     stdin: ChildStdin,
     lines: mpsc::Receiver<Option<String>>,
     next_id: u64,
-    deadline: Instant,
 }
 
 impl Drop for McpSession {
@@ -84,8 +84,6 @@ impl McpSession {
             stdin,
             lines,
             next_id: 1,
-            deadline: Instant::now()
-                + Duration::from_millis(server.timeout_ms.unwrap_or(DEFAULT_TIMEOUT_MS).max(1)),
         };
         session.request(
             "initialize",
@@ -109,6 +107,9 @@ impl McpSession {
     }
 
     fn request(&mut self, method: &str, params: Value) -> Result<Value, String> {
+        let timeout =
+            Duration::from_millis(self.server.timeout_ms.unwrap_or(DEFAULT_TIMEOUT_MS).max(1));
+        let deadline = Instant::now() + timeout;
         let id = self.next_id;
         self.next_id += 1;
         let message = json!({
@@ -123,7 +124,7 @@ impl McpSession {
             .flush()
             .map_err(|error| format!("flush MCP server `{}`: {error}", self.server.name))?;
         loop {
-            let remaining = self.deadline.saturating_duration_since(Instant::now());
+            let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
                 return Err(format!(
                     "MCP server `{}` timed out waiting for `{method}`",
@@ -180,7 +181,7 @@ impl McpSession {
     fn list_tools(&mut self) -> Result<Vec<Value>, String> {
         let mut tools = Vec::new();
         let mut cursor: Option<String> = None;
-        let mut seen = std::collections::HashSet::new();
+        let mut seen = HashSet::new();
         for _ in 0..50 {
             let params = match &cursor {
                 Some(cursor) => json!({ "cursor": cursor }),
@@ -273,76 +274,130 @@ fn sanitize(value: &str) -> String {
         .collect()
 }
 
-pub fn discover_tools(servers: &[McpServerConfig]) -> (Vec<McpTool>, Vec<String>) {
-    let mut tools = BTreeMap::new();
-    let mut errors = Vec::new();
-    for server in servers {
-        let session = match McpSession::connect(server) {
-            Ok(session) => session,
-            Err(error) => {
-                errors.push(error);
-                continue;
-            }
-        };
-        let mut session = session;
-        match session.list_tools() {
-            Ok(list) => {
-                for tool in list {
-                    let remote_name = tool
-                        .get("name")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default()
-                        .to_owned();
-                    if remote_name.is_empty() {
-                        continue;
-                    }
-                    let registered_name = format!(
-                        "mcp__{}__{}",
-                        sanitize(&server.name),
-                        sanitize(&remote_name)
-                    );
-                    let description = format!(
-                        "[MCP {}] {}",
-                        server.name,
-                        tool.get("description")
-                            .and_then(Value::as_str)
-                            .unwrap_or_default()
-                    );
-                    let parameters = tool
-                        .get("inputSchema")
-                        .cloned()
-                        .unwrap_or_else(|| json!({ "type": "object", "properties": {} }));
-                    tools.insert(
-                        registered_name.clone(),
-                        McpTool {
-                            registered_name,
-                            server: server.name.clone(),
-                            remote_name,
-                            description,
-                            parameters,
-                        },
-                    );
-                }
-            }
-            Err(error) => errors.push(error),
+/// Persistent MCP connections keyed by server name. A failed request drops the
+/// cached session and reconnects once before returning the error.
+pub struct McpPool {
+    servers: Vec<McpServerConfig>,
+    sessions: Mutex<HashMap<String, Arc<Mutex<McpSession>>>>,
+}
+
+impl McpPool {
+    pub fn new(servers: Vec<McpServerConfig>) -> Self {
+        Self {
+            servers,
+            sessions: Mutex::new(HashMap::new()),
         }
     }
-    (tools.into_values().collect(), errors)
-}
 
-pub fn call_tool(
-    servers: &[McpServerConfig],
-    registered: &McpTool,
-    arguments: &Value,
-) -> Result<String, String> {
-    let server = servers
-        .iter()
-        .find(|server| server.name == registered.server)
-        .ok_or_else(|| format!("MCP server `{}` is not configured", registered.server))?;
-    let mut session = McpSession::connect(server)?;
-    session.call_tool(&registered.remote_name, arguments)
-}
+    fn server(&self, name: &str) -> Option<&McpServerConfig> {
+        self.servers.iter().find(|server| server.name == name)
+    }
 
-pub fn parse_jsonrpc_line(line: &str) -> Option<Value> {
-    serde_json::from_str::<Value>(line).ok()
+    fn session(&self, server: &McpServerConfig) -> Result<Arc<Mutex<McpSession>>, String> {
+        let mut sessions = self
+            .sessions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(session) = sessions.get(&server.name) {
+            return Ok(session.clone());
+        }
+        let session = Arc::new(Mutex::new(McpSession::connect(server)?));
+        sessions.insert(server.name.clone(), session.clone());
+        Ok(session)
+    }
+
+    fn evict(&self, name: &str, target: &Arc<Mutex<McpSession>>) {
+        let mut sessions = self
+            .sessions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(current) = sessions.get(name)
+            && Arc::ptr_eq(current, target)
+        {
+            sessions.remove(name);
+        }
+    }
+
+    fn with_session<T>(
+        &self,
+        server: &McpServerConfig,
+        mut operation: impl FnMut(&mut McpSession) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let mut last_error = String::new();
+        for attempt in 0..2 {
+            let session = self.session(server)?;
+            let result = {
+                let mut guard = session
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                operation(&mut guard)
+            };
+            match result {
+                Ok(value) => return Ok(value),
+                Err(error) if attempt == 0 => {
+                    self.evict(&server.name, &session);
+                    last_error = error;
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        Err(last_error)
+    }
+
+    pub fn discover_tools(&self) -> (Vec<McpTool>, Vec<String>) {
+        let mut tools = BTreeMap::new();
+        let mut errors = Vec::new();
+        for server in &self.servers {
+            match self.with_session(server, McpSession::list_tools) {
+                Ok(list) => {
+                    for tool in list {
+                        let remote_name = tool
+                            .get("name")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .to_owned();
+                        if remote_name.is_empty() {
+                            continue;
+                        }
+                        let registered_name = format!(
+                            "mcp__{}__{}",
+                            sanitize(&server.name),
+                            sanitize(&remote_name)
+                        );
+                        let description = format!(
+                            "[MCP {}] {}",
+                            server.name,
+                            tool.get("description")
+                                .and_then(Value::as_str)
+                                .unwrap_or_default()
+                        );
+                        let parameters = tool
+                            .get("inputSchema")
+                            .cloned()
+                            .unwrap_or_else(|| json!({ "type": "object", "properties": {} }));
+                        tools.insert(
+                            registered_name.clone(),
+                            McpTool {
+                                registered_name,
+                                server: server.name.clone(),
+                                remote_name,
+                                description,
+                                parameters,
+                            },
+                        );
+                    }
+                }
+                Err(error) => errors.push(error),
+            }
+        }
+        (tools.into_values().collect(), errors)
+    }
+
+    pub fn call_tool(&self, registered: &McpTool, arguments: &Value) -> Result<String, String> {
+        let server = self
+            .server(&registered.server)
+            .ok_or_else(|| format!("MCP server `{}` is not configured", registered.server))?;
+        let remote = registered.remote_name.clone();
+        self.with_session(server, |session| session.call_tool(&remote, arguments))
+    }
 }

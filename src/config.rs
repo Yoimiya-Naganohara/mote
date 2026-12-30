@@ -54,6 +54,12 @@ pub struct Config {
     pub max_tool_output_bytes: usize,
     #[serde(default)]
     pub headers: HashMap<String, String>,
+    #[serde(default = "default_request_timeout_ms")]
+    pub request_timeout_ms: u64,
+    #[serde(default = "default_max_retries")]
+    pub max_retries: usize,
+    #[serde(default)]
+    pub max_context_messages: usize,
 }
 
 fn default_base_url() -> String {
@@ -80,6 +86,14 @@ fn default_max_tool_output_bytes() -> usize {
     64 * 1024
 }
 
+fn default_request_timeout_ms() -> u64 {
+    120_000
+}
+
+fn default_max_retries() -> usize {
+    2
+}
+
 impl Default for Config {
     fn default() -> Self {
         Self {
@@ -95,6 +109,9 @@ impl Default for Config {
             hooks: Vec::new(),
             max_tool_output_bytes: default_max_tool_output_bytes(),
             headers: HashMap::new(),
+            request_timeout_ms: default_request_timeout_ms(),
+            max_retries: default_max_retries(),
+            max_context_messages: 0,
         }
     }
 }
@@ -139,6 +156,22 @@ impl Config {
             && let Ok(map) = serde_json::from_str::<HashMap<String, String>>(value.trim())
         {
             config.headers.extend(map);
+        }
+        if let Ok(value) = std::env::var("TINY_AGENT_REQUEST_TIMEOUT_MS")
+            && let Ok(ms) = value.trim().parse::<u64>()
+            && ms > 0
+        {
+            config.request_timeout_ms = ms;
+        }
+        if let Ok(value) = std::env::var("TINY_AGENT_MAX_RETRIES")
+            && let Ok(retries) = value.trim().parse::<usize>()
+        {
+            config.max_retries = retries;
+        }
+        if let Ok(value) = std::env::var("TINY_AGENT_MAX_CONTEXT_MESSAGES")
+            && let Ok(max) = value.trim().parse::<usize>()
+        {
+            config.max_context_messages = max;
         }
         if let Ok(value) = std::env::var("TINY_AGENT_EXTENSIONS")
             && !value.trim().is_empty()

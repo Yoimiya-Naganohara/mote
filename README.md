@@ -84,7 +84,6 @@ tiny-agent run --session demo "hello"
 tiny-agent chat --session demo
 tiny-agent serve
 tiny-agent sessions
-tiny-agent inspect [--session ID] [--prompt TEXT] [--json]
 tiny-agent tools
 tiny-agent job '{"operation":"start","command":"echo hi"}'
 ```
@@ -101,9 +100,7 @@ tiny-agent job '{"operation":"start","command":"echo hi"}'
 {"type":"reload","id":6}
 ```
 
-Events: `text_delta`, `tool_call`, `tool_result`, then `done` or `error`; management requests reply with `tools`, `sessions`, `reloaded`, `context` or `error`.
-
-`tiny-agent inspect [--session ID] [--prompt TEXT] [--json]` (or serve `{"type":"inspect","session":"...","prompt":"..."}`) previews the exact model context without calling the provider or modifying the session: system prompt, trimmed stored messages, advertised tools, character/token estimate and configured hooks.
+Events: `text_delta`, `tool_call`, `tool_result`, then `done` or `error`; management requests reply with `tools`, `sessions`, `reloaded` or `error`.
 
 ## Dynamic mounting
 
@@ -140,7 +137,7 @@ Contract:
 - tool names `job` and `tool_find` are reserved
 - `timeout_ms` defaults to config `tool_timeout_ms` (30 s)
 
-Examples in `examples/`: `echo.tool.json` + `echo.js` (basic contract), `memory.tool.json` + `memory.js` (a small JSON-file long-term memory extension, no core changes). Paths in manifest `args` resolve from the current working directory. Tool output larger than `max_tool_output_bytes` (default 64 KiB; `0` disables) is written in full to `<home>/artifacts/` and the model gets the head plus the artifact path.
+Examples in `examples/`: `echo.tool.json` + `echo.js` (basic contract), `memory.tool.json` + `memory.js` (a small JSON-file long-term memory extension, no core changes), and `devtools/` (`read_file`, `write_file`, `sh` backed by `devtools.js`). Paths in manifest `args` resolve from the current working directory; run from the repo root or use absolute paths / `cwd`. Tool output larger than `max_tool_output_bytes` (default 64 KiB; `0` disables) is written in full to `<home>/artifacts/` and the model gets the head plus the artifact path.
 
 ## Hooks
 

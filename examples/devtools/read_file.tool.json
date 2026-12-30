@@ -1,0 +1,15 @@
+{
+  "name": "read_file",
+  "description": "Read a UTF-8 text file. Optional 1-based `offset` and `limit` (lines). Use for inspecting source/config/log files.",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "path": { "type": "string", "description": "File path to read." },
+      "offset": { "type": "integer", "minimum": 1, "description": "Start line (1-based)." },
+      "limit": { "type": "integer", "minimum": 1, "description": "Maximum lines to return." }
+    },
+    "required": ["path"]
+  },
+  "command": "node",
+  "args": ["examples/devtools/devtools.js", "read_file"]
+}

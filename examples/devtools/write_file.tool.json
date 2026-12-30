@@ -1,0 +1,16 @@
+{
+  "name": "write_file",
+  "description": "Write a UTF-8 text file, creating parent directories. `mode` defaults to overwrite; use `append` to append.",
+  "dangerous": true,
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "path": { "type": "string", "description": "File path to write." },
+      "content": { "type": "string", "description": "File content." },
+      "mode": { "type": "string", "enum": ["overwrite", "append"], "description": "Write mode (default overwrite)." }
+    },
+    "required": ["path", "content"]
+  },
+  "command": "node",
+  "args": ["examples/devtools/devtools.js", "write_file"]
+}

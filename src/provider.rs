@@ -1,5 +1,6 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::{BufRead, BufReader};
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -208,6 +209,28 @@ pub fn stream_chat(
     Err(last_error)
 }
 
+fn http_agent(timeout_ms: u64) -> ureq::Agent {
+    static AGENTS: OnceLock<Mutex<HashMap<u64, ureq::Agent>>> = OnceLock::new();
+    let map = AGENTS.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Some(agent) = map
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get(&timeout_ms)
+    {
+        return agent.clone();
+    }
+    let timeout = Duration::from_millis(timeout_ms.max(1));
+    let agent = ureq::AgentBuilder::new()
+        .timeout_connect(timeout.min(Duration::from_secs(15)))
+        .timeout_read(timeout)
+        .timeout_write(timeout)
+        .build();
+    map.lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .insert(timeout_ms, agent.clone());
+    agent
+}
+
 fn stream_once(
     provider: &Provider,
     messages: &[Value],
@@ -224,12 +247,7 @@ fn stream_once(
     {
         object.insert(String::from("tools"), Value::Array(tools.to_vec()));
     }
-    let timeout = Duration::from_millis(provider.timeout_ms.max(1));
-    let agent = ureq::AgentBuilder::new()
-        .timeout_connect(timeout.min(Duration::from_secs(15)))
-        .timeout_read(timeout)
-        .timeout_write(timeout)
-        .build();
+    let agent = http_agent(provider.timeout_ms);
     let mut request = agent
         .post(&chat_url(&provider.base_url))
         .set("content-type", "application/json");

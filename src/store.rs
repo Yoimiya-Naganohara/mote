@@ -1,6 +1,9 @@
+use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
 
@@ -72,14 +75,22 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
+struct CachedSession {
+    len: u64,
+    modified: Option<SystemTime>,
+    messages: Vec<StoredMessage>,
+}
+
 pub struct SessionStore {
     dir: PathBuf,
+    cache: Mutex<HashMap<String, CachedSession>>,
 }
 
 impl SessionStore {
     pub fn new(home: &Path) -> Self {
         Self {
             dir: home.join("sessions"),
+            cache: Mutex::new(HashMap::new()),
         }
     }
 
@@ -103,9 +114,25 @@ impl SessionStore {
 
     pub fn load(&self, session: &str) -> Result<Vec<StoredMessage>, String> {
         let path = self.path(session)?;
+        let mut cache = self
+            .cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         if !path.is_file() {
+            cache.remove(session);
             return Ok(Vec::new());
         }
+        let metadata =
+            fs::metadata(&path).map_err(|error| format!("stat {}: {error}", path.display()))?;
+        let len = metadata.len();
+        let modified = metadata.modified().ok();
+        if let Some(entry) = cache.get(session)
+            && entry.len == len
+            && entry.modified == modified
+        {
+            return Ok(entry.messages.clone());
+        }
+        drop(cache);
         let text = fs::read_to_string(&path)
             .map_err(|error| format!("read {}: {error}", path.display()))?;
         let mut messages = Vec::new();
@@ -117,6 +144,17 @@ impl SessionStore {
                 .map_err(|error| format!("parse {} line {}: {error}", path.display(), index + 1))?;
             messages.push(message);
         }
+        self.cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(
+                session.to_owned(),
+                CachedSession {
+                    len,
+                    modified,
+                    messages: messages.clone(),
+                },
+            );
         Ok(messages)
     }
 
@@ -126,6 +164,9 @@ impl SessionStore {
             fs::create_dir_all(parent)
                 .map_err(|error| format!("create {}: {error}", parent.display()))?;
         }
+        let before = fs::metadata(&path)
+            .ok()
+            .map(|meta| (meta.len(), meta.modified().ok()));
         let mut file = OpenOptions::new()
             .create(true)
             .append(true)
@@ -133,7 +174,31 @@ impl SessionStore {
             .map_err(|error| format!("open {}: {error}", path.display()))?;
         let line =
             serde_json::to_string(message).map_err(|error| format!("encode message: {error}"))?;
-        writeln!(file, "{line}").map_err(|error| format!("write {}: {error}", path.display()))
+        writeln!(file, "{line}").map_err(|error| format!("write {}: {error}", path.display()))?;
+        drop(file);
+        let after = fs::metadata(&path)
+            .map(|meta| (meta.len(), meta.modified().ok()))
+            .ok();
+        let mut cache = self
+            .cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(entry) = cache.get_mut(session) {
+            let unchanged = before
+                .as_ref()
+                .is_some_and(|(len, modified)| entry.len == *len && entry.modified == *modified);
+            match (unchanged, after) {
+                (true, Some((len, modified))) => {
+                    entry.messages.push(message.clone());
+                    entry.len = len;
+                    entry.modified = modified;
+                }
+                _ => {
+                    cache.remove(session);
+                }
+            }
+        }
+        Ok(())
     }
 
     pub fn list(&self) -> Result<Vec<String>, String> {
@@ -178,6 +243,27 @@ mod tests {
         assert_eq!(messages[1].content.as_deref(), Some("hello"));
         assert_eq!(store.list().unwrap(), vec![String::from("s1")]);
         assert!(store.path("../escape").is_err());
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn session_cache_sees_appends_from_another_store() {
+        let home =
+            std::env::temp_dir().join(format!("tiny-agent-store-cache-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&home);
+        let first = SessionStore::new(&home);
+        let second = SessionStore::new(&home);
+        first.append("s1", &StoredMessage::user("one")).unwrap();
+        assert_eq!(first.load("s1").unwrap().len(), 1);
+        second
+            .append(
+                "s1",
+                &StoredMessage::assistant(Some(String::from("two")), Vec::new()),
+            )
+            .unwrap();
+        let messages = first.load("s1").unwrap();
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[1].content.as_deref(), Some("two"));
         let _ = fs::remove_dir_all(&home);
     }
 

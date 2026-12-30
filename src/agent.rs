@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -11,7 +12,7 @@ use crate::hooks;
 use crate::job;
 use crate::manifest::{ToolManifest, ToolSet};
 use crate::mcp::{McpPool, McpTool};
-use crate::provider::{Provider, stream_chat};
+use crate::provider::{ProcessProvider, Provider, stream_chat};
 use crate::store::{SessionStore, StoredMessage, ToolCall as StoredToolCall};
 use crate::tools::run_tool;
 
@@ -199,7 +200,7 @@ impl Agent {
         self.refresh_tools()
     }
 
-    fn tool_definitions(&self) -> Vec<Value> {
+    fn catalog_tool_definitions(&self) -> Vec<Value> {
         let catalog = self
             .catalog
             .read()
@@ -208,6 +209,76 @@ impl Agent {
         definitions.extend(catalog.mcp_tools.iter().map(McpTool::definition));
         definitions.push(job::job_tool_definition());
         definitions
+    }
+
+    fn advertised_tools(&self, lazy: bool, active: &HashSet<String>) -> Vec<Value> {
+        let mut definitions: Vec<Value> = self
+            .catalog_tool_definitions()
+            .into_iter()
+            .filter(|definition| {
+                !lazy
+                    || definition["function"]["name"]
+                        .as_str()
+                        .is_some_and(|name| active.contains(name))
+            })
+            .collect();
+        definitions.push(tool_find_definition());
+        definitions
+    }
+
+    /// Search catalog tools by keyword. Returns (tool result JSON, matched names).
+    pub fn find_tool_definitions(&self, arguments: &Value) -> (Value, Vec<String>) {
+        let query = arguments
+            .get("query")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase();
+        let limit = arguments
+            .get("limit")
+            .and_then(Value::as_u64)
+            .unwrap_or(10)
+            .clamp(1, 50) as usize;
+        let terms: Vec<&str> = query
+            .split(|ch: char| ch.is_whitespace() || ch == ',')
+            .map(str::trim)
+            .filter(|term| !term.is_empty())
+            .collect();
+        let mut scored: Vec<(usize, String, Value)> = self
+            .catalog_tool_definitions()
+            .into_iter()
+            .filter_map(|definition| {
+                let function = definition.get("function")?;
+                let name = function.get("name").and_then(Value::as_str)?;
+                let description = function
+                    .get("description")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                let haystack = format!("{name} {description}").to_ascii_lowercase();
+                let score = if terms.is_empty() || terms == ["*"] {
+                    if query == "*" || terms.is_empty() {
+                        1
+                    } else {
+                        0
+                    }
+                } else {
+                    terms
+                        .iter()
+                        .filter(|term| haystack.contains(**term))
+                        .count()
+                };
+                if score > 0 {
+                    Some((score, name.to_owned(), definition))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        scored.truncate(limit);
+        let matched: Vec<String> = scored.iter().map(|(_, name, _)| name.clone()).collect();
+        let definitions: Vec<Value> = scored.into_iter().map(|(_, _, def)| def).collect();
+        (json!({ "tools": definitions, "matches": matched }), matched)
     }
 
     pub fn run_turn(
@@ -226,6 +297,11 @@ impl Agent {
         let mut system_parts = Vec::new();
         if !self.config.system.trim().is_empty() {
             system_parts.push(self.config.system.trim().to_owned());
+        }
+        if self.config.lazy_tools {
+            system_parts.push(String::from(
+                "Tool discovery is enabled: call tool_find with keywords first, then call the matching tool names.",
+            ));
         }
         system_parts.extend(hook_input.contexts);
         let (start, omitted) = context_start(&messages, self.config.max_context_messages);
@@ -251,13 +327,28 @@ impl Agent {
             timeout_ms: self.config.request_timeout_ms,
             max_retries: self.config.max_retries,
         };
-        let tools = self.tool_definitions();
+        let process_provider = self.config.provider_process.as_ref().map(|config| {
+            ProcessProvider::from_config(
+                config,
+                self.config.request_timeout_ms,
+                self.config.max_retries,
+            )
+        });
         let max_rounds = self.config.max_tool_rounds.max(1);
+        let lazy = self.config.lazy_tools;
+        let mut active: HashSet<String> = HashSet::new();
 
         for _ in 0..max_rounds {
-            let result = stream_chat(&provider, &api_messages, &tools, |delta| {
-                sink.event(AgentEvent::TextDelta(delta.to_owned()));
-            })?;
+            let tools = self.advertised_tools(lazy, &active);
+            let result = if let Some(process) = &process_provider {
+                process.stream_chat(&self.config.model, &api_messages, &tools, |delta| {
+                    sink.event(AgentEvent::TextDelta(delta.to_owned()));
+                })?
+            } else {
+                stream_chat(&provider, &api_messages, &tools, |delta| {
+                    sink.event(AgentEvent::TextDelta(delta.to_owned()));
+                })?
+            };
             let assistant = StoredMessage::assistant(
                 if result.text.is_empty() {
                     None
@@ -306,7 +397,18 @@ impl Agent {
                     name: call.name.clone(),
                     arguments: arguments.clone(),
                 });
-                let raw = self.execute_tool(session, &call.name, &arguments);
+                let raw = if call.name == "tool_find" {
+                    let (result, matched) = self.find_tool_definitions(&arguments);
+                    active.extend(matched);
+                    result.to_string()
+                } else if lazy && !active.contains(&call.name) {
+                    format!(
+                        "tool error: tool `{}` is not active; call tool_find first and use a returned name",
+                        call.name
+                    )
+                } else {
+                    self.execute_tool(session, &call.name, &arguments)
+                };
                 let filtered = hooks::after_tool(
                     &self.config.hooks,
                     &self.home,
@@ -371,6 +473,24 @@ impl Agent {
             Err(error) => format!("tool error: {error}"),
         }
     }
+}
+
+fn tool_find_definition() -> Value {
+    json!({
+        "type": "function",
+        "function": {
+            "name": "tool_find",
+            "description": "Search and activate available tools by keyword. Query `*` lists all tools. Returns matching tool definitions including their JSON schemas; then call the matching tool by name.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string", "description": "Keywords describing the capability you need (or `*` for all)." },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 50, "description": "Max tools to return (default 10)." }
+                },
+                "required": ["query"]
+            }
+        }
+    })
 }
 
 fn context_start(messages: &[StoredMessage], max_messages: usize) -> (usize, usize) {
@@ -495,6 +615,38 @@ mod tests {
             .trim_end_matches(']');
         assert_eq!(fs::read_to_string(path).unwrap(), text);
         assert_eq!(offload_output(&home, "echo", text.clone(), 0), text);
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn tool_find_searches_manifest_and_job_tools() {
+        let home = std::env::temp_dir().join(format!("tiny-agent-toolfind-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&home);
+        let extensions = home.join("extensions");
+        fs::create_dir_all(&extensions).unwrap();
+        fs::write(
+            extensions.join("echo.tool.json"),
+            json!({
+                "name": "echo",
+                "description": "Echo text",
+                "command": "node",
+                "args": ["echo.js"]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let config = Config {
+            extensions: vec![extensions.to_string_lossy().into_owned()],
+            ..Config::default()
+        };
+        let agent = Agent::new(config, home.clone()).expect("agent");
+        let (_, matched) = agent.find_tool_definitions(&json!({ "query": "echo" }));
+        assert_eq!(matched, vec![String::from("echo")]);
+        let (_, matched) = agent.find_tool_definitions(&json!({ "query": "background job" }));
+        assert!(matched.contains(&String::from("job")), "{matched:?}");
+        let (_, all) = agent.find_tool_definitions(&json!({ "query": "*", "limit": 50 }));
+        assert!(all.contains(&String::from("echo")));
+        assert!(all.contains(&String::from("job")));
         let _ = fs::remove_dir_all(&home);
     }
 

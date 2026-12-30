@@ -4,7 +4,9 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
+use crate::config::ProviderProcessConfig;
 use crate::store::ToolCall;
+use crate::tools::{child_env_for, run_process};
 
 #[derive(Clone, Debug, Default)]
 pub struct ChatResult {
@@ -19,6 +21,144 @@ pub struct Provider {
     pub headers: std::collections::HashMap<String, String>,
     pub timeout_ms: u64,
     pub max_retries: usize,
+}
+
+pub struct ProcessProvider {
+    pub command: String,
+    pub args: Vec<String>,
+    pub env: std::collections::HashMap<String, String>,
+    pub inherit_env: Vec<String>,
+    pub timeout_ms: u64,
+    pub max_retries: usize,
+}
+
+impl ProcessProvider {
+    pub fn from_config(
+        config: &ProviderProcessConfig,
+        timeout_ms: u64,
+        max_retries: usize,
+    ) -> Self {
+        Self {
+            command: config.command.clone(),
+            args: config.args.clone(),
+            env: config.env.clone(),
+            inherit_env: config.inherit_env.clone(),
+            timeout_ms,
+            max_retries,
+        }
+    }
+
+    pub fn stream_chat(
+        &self,
+        model: &str,
+        messages: &[Value],
+        tools: &[Value],
+        mut on_text: impl FnMut(&str),
+    ) -> Result<ChatResult, String> {
+        let request = json!({
+            "model": model,
+            "messages": messages,
+            "tools": tools,
+            "stream": true,
+        });
+        let envs = child_env_for(&self.inherit_env, &self.env);
+        let attempts = self.max_retries.saturating_add(1);
+        let mut last_error = String::new();
+        for attempt in 0..attempts {
+            let output = match run_process(
+                &self.command,
+                &self.args,
+                envs.clone(),
+                None,
+                &format!("{request}\n"),
+                self.timeout_ms.max(1),
+            ) {
+                Ok(output) => output,
+                Err(error) => {
+                    last_error = format!("provider process: {error}");
+                    if attempt + 1 >= attempts {
+                        return Err(last_error);
+                    }
+                    std::thread::sleep(Duration::from_millis(
+                        200u64.saturating_mul(1u64 << attempt.min(4)).min(3000),
+                    ));
+                    continue;
+                }
+            };
+            if !output.status.success() {
+                let detail = if output.stderr.trim().is_empty() {
+                    output.stdout.trim()
+                } else {
+                    output.stderr.trim()
+                };
+                last_error = format!(
+                    "provider process exited {}: {detail}",
+                    output.status.code().unwrap_or(-1)
+                );
+                if attempt + 1 >= attempts {
+                    return Err(last_error);
+                }
+                std::thread::sleep(Duration::from_millis(
+                    200u64.saturating_mul(1u64 << attempt.min(4)).min(3000),
+                ));
+                continue;
+            }
+            let mut result = ChatResult::default();
+            for line in output.stdout.lines() {
+                let line = line.trim();
+                if line.is_empty() {
+                    continue;
+                }
+                let value: Value = serde_json::from_str(line)
+                    .map_err(|error| format!("provider process event: {error}: {line}"))?;
+                match value
+                    .get("type")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                {
+                    "text_delta" | "text" => {
+                        if let Some(text) = value.get("text").and_then(Value::as_str) {
+                            result.text.push_str(text);
+                            on_text(text);
+                        }
+                    }
+                    "tool_call" => {
+                        let id = value
+                            .get("id")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .to_owned();
+                        let name = value
+                            .get("name")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .to_owned();
+                        let arguments = match value.get("arguments") {
+                            Some(Value::String(text)) => text.clone(),
+                            Some(other) => other.to_string(),
+                            None => String::from("{}"),
+                        };
+                        result.tool_calls.push(ToolCall {
+                            id,
+                            name,
+                            arguments,
+                        });
+                    }
+                    "error" => {
+                        let message = value
+                            .get("message")
+                            .and_then(Value::as_str)
+                            .unwrap_or("provider process error");
+                        return Err(format!("provider process error: {message}"));
+                    }
+                    "done" => break,
+                    _ => {}
+                }
+            }
+            return Ok(result);
+        }
+        Err(last_error)
+    }
 }
 
 fn is_retryable(error: &str) -> bool {
@@ -316,6 +456,46 @@ mod tests {
         let result = parse_json_response(&body, &mut |_| {}).expect("parse JSON");
         assert_eq!(result.text, "done");
         assert_eq!(result.tool_calls[0].name, "job");
+    }
+
+    #[test]
+    fn process_provider_reads_ndjson_events() {
+        let (command, args) = if cfg!(windows) {
+            (
+                String::from("powershell.exe"),
+                vec![
+                    String::from("-NoProfile"),
+                    String::from("-Command"),
+                    String::from(
+                        "Write-Output '{\"type\":\"text_delta\",\"text\":\"ok\"}'; Write-Output '{\"type\":\"done\"}'",
+                    ),
+                ],
+            )
+        } else {
+            (
+                String::from("sh"),
+                vec![
+                    String::from("-c"),
+                    String::from(
+                        "printf '%s\\n' '{\"type\":\"text_delta\",\"text\":\"ok\"}' '{\"type\":\"done\"}'",
+                    ),
+                ],
+            )
+        };
+        let provider = ProcessProvider {
+            command,
+            args,
+            env: std::collections::HashMap::new(),
+            inherit_env: Vec::new(),
+            timeout_ms: 5000,
+            max_retries: 0,
+        };
+        let mut text = String::new();
+        let result = provider
+            .stream_chat("test", &[], &[], |delta| text.push_str(delta))
+            .expect("process provider");
+        assert_eq!(text, "ok");
+        assert_eq!(result.text, "ok");
     }
 
     #[test]

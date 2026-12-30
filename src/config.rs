@@ -17,6 +17,17 @@ pub struct McpServerConfig {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ProviderProcessConfig {
+    pub command: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default)]
+    pub env: HashMap<String, String>,
+    #[serde(default)]
+    pub inherit_env: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct HookConfig {
     pub event: String,
     pub command: String,
@@ -60,6 +71,10 @@ pub struct Config {
     pub max_retries: usize,
     #[serde(default)]
     pub max_context_messages: usize,
+    #[serde(default)]
+    pub lazy_tools: bool,
+    #[serde(default)]
+    pub provider_process: Option<ProviderProcessConfig>,
 }
 
 fn default_base_url() -> String {
@@ -112,6 +127,8 @@ impl Default for Config {
             request_timeout_ms: default_request_timeout_ms(),
             max_retries: default_max_retries(),
             max_context_messages: 0,
+            lazy_tools: false,
+            provider_process: None,
         }
     }
 }
@@ -172,6 +189,14 @@ impl Config {
             && let Ok(max) = value.trim().parse::<usize>()
         {
             config.max_context_messages = max;
+        }
+        if let Ok(value) = std::env::var("TINY_AGENT_LAZY_TOOLS")
+            && !value.trim().is_empty()
+        {
+            config.lazy_tools = matches!(
+                value.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes" | "on"
+            );
         }
         if let Ok(value) = std::env::var("TINY_AGENT_EXTENSIONS")
             && !value.trim().is_empty()

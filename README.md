@@ -37,6 +37,7 @@ Requirements: Rust (edition 2024, 1.88+). Node/Python only if your own extension
   "request_timeout_ms": 120000,
   "max_retries": 2,
   "max_context_messages": 0,
+  "lazy_tools": false,
   "extensions": ["extensions"],
   "mcp_servers": [
     { "name": "files", "command": "npx", "args": ["-y", "@modelcontextprotocol/server-filesystem", "D:/work"] }
@@ -56,6 +57,21 @@ Environment overrides:
 - `TINY_AGENT_HEADERS` (JSON object of extra provider headers, e.g. `{"x-opencode-session":"tiny-agent"}`)
 - `TINY_AGENT_EXTENSIONS` (`;` on Windows, `:` on Unix)
 - `TINY_AGENT_REQUEST_TIMEOUT_MS`, `TINY_AGENT_MAX_RETRIES`, `TINY_AGENT_MAX_CONTEXT_MESSAGES`
+- `TINY_AGENT_LAZY_TOOLS` (`1`/`true` enables lazy tool discovery)
+
+Built-in `tool_find` searches tool names/descriptions and returns matching definitions; with `lazy_tools: true` only `tool_find` plus tools activated during the turn are advertised, so large catalogs do not flood the prompt.
+
+## External provider process
+
+Instead of HTTP, configure `provider_process` (command + optional `args`, `env`, `inherit_env`). The core spawns it per turn, writes one JSON request on stdin (`{model, messages, tools, stream}`), and reads NDJSON events on stdout:
+
+```json
+{"type":"text_delta","text":"..."}
+{"type":"tool_call","id":"call_1","name":"echo","arguments":{"text":"hi"}}
+{"type":"done"}
+```
+
+`arguments` may be a JSON object or a JSON string. `{"type":"error","message":"..."}` or a nonzero exit returns an error; transient spawn/exit failures retry per `max_retries`. See `examples/provider-echo.js`. When `provider_process` is set, HTTP `base_url`/`api_key` are ignored; streaming callbacks fire after the process exits in this simple v1 protocol.
 
 Provider retries transient failures (connection errors, timeouts, HTTP 429/5xx) with exponential backoff, only before any text was streamed. `max_context_messages` (default `0` = unlimited) trims the API view to recent messages without dropping an orphan tool result; stored sessions keep the full transcript.
 

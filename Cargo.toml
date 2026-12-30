@@ -1,0 +1,16 @@
+[package]
+name = "tiny-agent"
+version = "0.1.0"
+edition = "2024"
+description = "A small, extensible agent core: JSONL sessions, streaming OpenAI-compatible chat, manifest/process tools"
+license = "MIT"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+ureq = "2"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

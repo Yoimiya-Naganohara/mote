@@ -1,0 +1,164 @@
+use std::collections::HashMap;
+use std::fs;
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct McpServerConfig {
+    pub name: String,
+    pub command: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default)]
+    pub env: HashMap<String, String>,
+    #[serde(default)]
+    pub timeout_ms: Option<u64>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Config {
+    #[serde(default = "default_base_url")]
+    pub base_url: String,
+    #[serde(default = "default_model")]
+    pub model: String,
+    #[serde(default = "default_api_key_env")]
+    pub api_key_env: String,
+    #[serde(default)]
+    pub api_key: String,
+    #[serde(default)]
+    pub system: String,
+    #[serde(default = "default_max_tool_rounds")]
+    pub max_tool_rounds: usize,
+    #[serde(default = "default_tool_timeout_ms")]
+    pub tool_timeout_ms: u64,
+    #[serde(default)]
+    pub extensions: Vec<String>,
+    #[serde(default)]
+    pub mcp_servers: Vec<McpServerConfig>,
+}
+
+fn default_base_url() -> String {
+    String::from("https://api.openai.com/v1")
+}
+
+fn default_model() -> String {
+    String::from("gpt-4o-mini")
+}
+
+fn default_api_key_env() -> String {
+    String::from("OPENAI_API_KEY")
+}
+
+fn default_max_tool_rounds() -> usize {
+    16
+}
+
+fn default_tool_timeout_ms() -> u64 {
+    30_000
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            base_url: default_base_url(),
+            model: default_model(),
+            api_key_env: default_api_key_env(),
+            api_key: String::new(),
+            system: String::new(),
+            max_tool_rounds: default_max_tool_rounds(),
+            tool_timeout_ms: default_tool_timeout_ms(),
+            extensions: Vec::new(),
+            mcp_servers: Vec::new(),
+        }
+    }
+}
+
+impl Config {
+    pub fn load() -> Result<(Self, PathBuf), String> {
+        let home = home_dir();
+        let path = home.join("config.json");
+        let mut config = if path.is_file() {
+            let text = fs::read_to_string(&path)
+                .map_err(|error| format!("read {}: {error}", path.display()))?;
+            serde_json::from_str(&text)
+                .map_err(|error| format!("parse {}: {error}", path.display()))?
+        } else {
+            Config::default()
+        };
+        if let Ok(value) = std::env::var("TINY_AGENT_BASE_URL")
+            && !value.trim().is_empty()
+        {
+            config.base_url = value.trim().to_owned();
+        }
+        if let Ok(value) = std::env::var("TINY_AGENT_MODEL")
+            && !value.trim().is_empty()
+        {
+            config.model = value.trim().to_owned();
+        }
+        if let Ok(value) = std::env::var("TINY_AGENT_API_KEY_ENV")
+            && !value.trim().is_empty()
+        {
+            config.api_key_env = value.trim().to_owned();
+        }
+        if let Ok(value) = std::env::var("TINY_AGENT_API_KEY")
+            && !value.trim().is_empty()
+        {
+            config.api_key = value.trim().to_owned();
+        }
+        if let Ok(value) = std::env::var("TINY_AGENT_SYSTEM") {
+            config.system = value;
+        }
+        if let Ok(value) = std::env::var("TINY_AGENT_EXTENSIONS")
+            && !value.trim().is_empty()
+        {
+            config.extensions = value
+                .split(if cfg!(windows) { ';' } else { ':' })
+                .map(str::trim)
+                .filter(|part| !part.is_empty())
+                .map(str::to_owned)
+                .collect();
+        }
+        if config.extensions.is_empty() {
+            let default = home.join("extensions").to_string_lossy().into_owned();
+            config.extensions.push(default);
+        }
+        Ok((config, home))
+    }
+
+    pub fn api_key(&self) -> String {
+        if !self.api_key.trim().is_empty() {
+            return self.api_key.trim().to_owned();
+        }
+        std::env::var(&self.api_key_env)
+            .map(|value| value.trim().to_owned())
+            .unwrap_or_default()
+    }
+
+    pub fn extension_paths(&self, home: &std::path::Path) -> Vec<PathBuf> {
+        self.extensions
+            .iter()
+            .map(|dir| {
+                let path = PathBuf::from(dir);
+                if path.is_absolute() {
+                    path
+                } else {
+                    home.join(path)
+                }
+            })
+            .collect()
+    }
+}
+
+pub fn home_dir() -> PathBuf {
+    if let Ok(dir) = std::env::var("TINY_AGENT_HOME")
+        && !dir.trim().is_empty()
+    {
+        return PathBuf::from(dir.trim());
+    }
+    let home = std::env::var("HOME")
+        .or_else(|_| std::env::var("USERPROFILE"))
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from("."));
+    home.join(".tiny-agent")
+}

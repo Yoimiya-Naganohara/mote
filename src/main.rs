@@ -1,0 +1,318 @@
+use std::io::{BufRead, Write};
+use std::process::ExitCode;
+
+use serde_json::{Value, json};
+
+use tiny_agent::agent::{Agent, AgentEvent, EventSink};
+use tiny_agent::config::Config;
+use tiny_agent::manifest::ToolSet;
+use tiny_agent::store::SessionStore;
+
+struct PrintSink {
+    show_tools: bool,
+}
+
+impl EventSink for PrintSink {
+    fn event(&mut self, event: AgentEvent) {
+        match event {
+            AgentEvent::TextDelta(text) => {
+                print!("{text}");
+                let _ = std::io::stdout().flush();
+            }
+            AgentEvent::ToolCall { name, arguments } => {
+                if self.show_tools {
+                    eprintln!("[tool] {name} {}", compact(&arguments, 160));
+                }
+            }
+            AgentEvent::ToolResult { name, text } => {
+                if self.show_tools {
+                    eprintln!("[result] {name} {}", compact(&Value::String(text), 160));
+                }
+            }
+        }
+    }
+}
+
+struct ServeSink {
+    session: String,
+    id: Option<Value>,
+}
+
+impl EventSink for ServeSink {
+    fn event(&mut self, event: AgentEvent) {
+        let value = match event {
+            AgentEvent::TextDelta(text) => json!({
+                "type": "event",
+                "event": "text_delta",
+                "session": self.session,
+                "id": self.id,
+                "text": text,
+            }),
+            AgentEvent::ToolCall { name, arguments } => json!({
+                "type": "event",
+                "event": "tool_call",
+                "session": self.session,
+                "id": self.id,
+                "name": name,
+                "arguments": arguments,
+            }),
+            AgentEvent::ToolResult { name, text } => json!({
+                "type": "event",
+                "event": "tool_result",
+                "session": self.session,
+                "id": self.id,
+                "name": name,
+                "text": text,
+            }),
+        };
+        println!("{value}");
+        let _ = std::io::stdout().flush();
+    }
+}
+
+fn compact(value: &Value, max: usize) -> String {
+    let text = value.to_string().replace('\n', " ");
+    if text.chars().count() > max {
+        let trunc: String = text.chars().take(max.saturating_sub(1)).collect();
+        format!("{trunc}…")
+    } else {
+        text
+    }
+}
+
+fn usage() -> &'static str {
+    "tiny-agent — a small, extensible agent core
+
+USAGE:
+  tiny-agent run [--session ID] <prompt>   run one turn
+  tiny-agent chat [--session ID]           interactive chat (one prompt per line)
+  tiny-agent serve                         JSON-lines protocol on stdin/stdout
+  tiny-agent sessions                      list saved sessions
+  tiny-agent tools                         list discovered extension tools
+  tiny-agent job '<json>'                  call the built-in job tool (debugging)
+  tiny-agent job-serve ...                 internal detached job runner
+  tiny-agent --version | --help
+
+ENV:
+  TINY_AGENT_HOME         data dir (default ~/.tiny-agent)
+  TINY_AGENT_BASE_URL     OpenAI-compatible base URL
+  TINY_AGENT_MODEL        model name
+  TINY_AGENT_API_KEY      API key
+  TINY_AGENT_API_KEY_ENV  env var holding the API key (default OPENAI_API_KEY)
+  TINY_AGENT_SYSTEM       system prompt
+  TINY_AGENT_EXTENSIONS   extension dirs separated by ; (Windows) or : (Unix)"
+}
+
+fn load_agent() -> Result<Agent, String> {
+    let (config, home) = Config::load()?;
+    Agent::new(config, home)
+}
+
+fn parse_common(args: &[String]) -> (Option<String>, Vec<String>) {
+    let mut session = None;
+    let mut rest = Vec::new();
+    let mut index = 0;
+    while index < args.len() {
+        if args[index] == "--session" {
+            index += 1;
+            session = args.get(index).cloned();
+        } else {
+            rest.push(args[index].clone());
+        }
+        index += 1;
+    }
+    (session, rest)
+}
+
+fn command_run(args: &[String]) -> Result<(), String> {
+    let (session, rest) = parse_common(args);
+    let prompt = rest.join(" ");
+    if prompt.trim().is_empty() {
+        return Err(String::from("`run` needs a prompt"));
+    }
+    let session = session.unwrap_or_else(|| String::from("default"));
+    let agent = load_agent()?;
+    let mut sink = PrintSink { show_tools: true };
+    agent.run_turn(&session, &prompt, &mut sink)?;
+    println!();
+    Ok(())
+}
+
+fn command_chat(args: &[String]) -> Result<(), String> {
+    let (session, _) = parse_common(args);
+    let session = session.unwrap_or_else(|| String::from("default"));
+    let agent = load_agent()?;
+    let stdin = std::io::stdin();
+    for line in stdin.lock().lines() {
+        let line = line.map_err(|error| format!("read stdin: {error}"))?;
+        let prompt = line.trim();
+        if prompt.is_empty() {
+            continue;
+        }
+        let mut sink = PrintSink { show_tools: true };
+        if let Err(error) = agent.run_turn(&session, prompt, &mut sink) {
+            eprintln!("error: {error}");
+        }
+        println!();
+    }
+    Ok(())
+}
+
+fn command_serve() -> Result<(), String> {
+    let agent = load_agent()?;
+    let stdin = std::io::stdin();
+    for line in stdin.lock().lines() {
+        let line = line.map_err(|error| format!("read stdin: {error}"))?;
+        if line.trim().is_empty() {
+            continue;
+        }
+        let request: Value = match serde_json::from_str(&line) {
+            Ok(value) => value,
+            Err(error) => {
+                println!(
+                    "{}",
+                    json!({ "type": "error", "message": format!("invalid request JSON: {error}") })
+                );
+                let _ = std::io::stdout().flush();
+                continue;
+            }
+        };
+        let id = request.get("id").cloned();
+        let kind = request
+            .get("type")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        match kind {
+            "send" => {
+                let text = request
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                let session = request
+                    .get("session")
+                    .and_then(Value::as_str)
+                    .unwrap_or("default")
+                    .to_owned();
+                if text.trim().is_empty() {
+                    println!(
+                        "{}",
+                        json!({ "type": "error", "id": id, "session": session, "message": "text is required" })
+                    );
+                    let _ = std::io::stdout().flush();
+                    continue;
+                }
+                let mut sink = ServeSink {
+                    session: session.clone(),
+                    id: id.clone(),
+                };
+                match agent.run_turn(&session, text, &mut sink) {
+                    Ok(answer) => {
+                        println!(
+                            "{}",
+                            json!({ "type": "done", "id": id, "session": session, "text": answer })
+                        );
+                    }
+                    Err(error) => {
+                        println!(
+                            "{}",
+                            json!({ "type": "error", "id": id, "session": session, "message": error })
+                        );
+                    }
+                }
+                let _ = std::io::stdout().flush();
+            }
+            "list_sessions" => {
+                let sessions = agent.store().list()?;
+                println!(
+                    "{}",
+                    json!({ "type": "sessions", "id": id, "sessions": sessions })
+                );
+                let _ = std::io::stdout().flush();
+            }
+            other => {
+                println!(
+                    "{}",
+                    json!({ "type": "error", "id": id, "message": format!("unknown request type `{other}`") })
+                );
+                let _ = std::io::stdout().flush();
+            }
+        }
+    }
+    Ok(())
+}
+
+fn command_sessions() -> Result<(), String> {
+    let (_, home) = Config::load()?;
+    let store = SessionStore::new(&home);
+    for id in store.list()? {
+        println!("{id}");
+    }
+    Ok(())
+}
+
+fn command_job(args: &[String]) -> Result<(), String> {
+    let raw = args.join(" ");
+    let arguments: Value = serde_json::from_str(if raw.trim().is_empty() { "{}" } else { &raw })
+        .map_err(|error| format!("invalid job JSON: {error}"))?;
+    let (_, home) = Config::load()?;
+    let session = std::env::var("TINY_AGENT_SESSION").unwrap_or_else(|_| String::from("default"));
+    let response = tiny_agent::job::handle_tool(&home, &session, &arguments);
+    println!("{response}");
+    Ok(())
+}
+
+fn command_tools() -> Result<(), String> {
+    let (config, home) = Config::load()?;
+    let dirs = config.extension_paths(&home);
+    let set = ToolSet::load(&dirs)?;
+    let tools: Vec<Value> = set
+        .tools
+        .iter()
+        .map(|tool| {
+            json!({
+                "name": tool.name,
+                "description": tool.description,
+                "command": tool.command,
+                "args": tool.args,
+                "dangerous": tool.dangerous,
+                "path": tool.path.to_string_lossy(),
+            })
+        })
+        .collect();
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&json!({ "tools": tools })).unwrap_or_default()
+    );
+    Ok(())
+}
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("job-serve") {
+        tiny_agent::job::serve(&args[1..]);
+    }
+    if args.is_empty() || matches!(args[0].as_str(), "--help" | "-h" | "help") {
+        println!("{}", usage());
+        return ExitCode::SUCCESS;
+    }
+    if matches!(args[0].as_str(), "--version" | "-V") {
+        println!("tiny-agent {}", env!("CARGO_PKG_VERSION"));
+        return ExitCode::SUCCESS;
+    }
+    let result = match args[0].as_str() {
+        "run" => command_run(&args[1..]),
+        "chat" => command_chat(&args[1..]),
+        "serve" => command_serve(),
+        "sessions" => command_sessions(),
+        "tools" => command_tools(),
+        "job" => command_job(&args[1..]),
+        other => Err(format!("unknown command `{other}`; try --help")),
+    };
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("error: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}

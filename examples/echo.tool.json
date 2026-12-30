@@ -1,0 +1,13 @@
+{
+  "name": "echo",
+  "description": "Echo the `text` argument back.",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "text": { "type": "string", "description": "Text to echo." }
+    },
+    "required": ["text"]
+  },
+  "command": "node",
+  "args": ["examples/echo.js"]
+}

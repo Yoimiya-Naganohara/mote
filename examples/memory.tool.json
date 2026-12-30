@@ -1,0 +1,20 @@
+{
+  "name": "memory",
+  "description": "Long-term memory stored in ~/.tiny-agent/memory.json. Operations: remember (name + content), search (query, optional limit), list, forget (name). Use search before answering questions about the user and remember durable facts.",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "operation": {
+        "type": "string",
+        "enum": ["remember", "search", "list", "forget"]
+      },
+      "name": { "type": "string", "description": "Unique memory key." },
+      "content": { "type": "string", "description": "Durable fact to store." },
+      "query": { "type": "string", "description": "Search query." },
+      "limit": { "type": "integer", "minimum": 1 }
+    },
+    "required": ["operation"]
+  },
+  "command": "node",
+  "args": ["examples/memory.js"]
+}

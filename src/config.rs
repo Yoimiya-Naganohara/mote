@@ -17,6 +17,18 @@ pub struct McpServerConfig {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct HookConfig {
+    pub event: String,
+    pub command: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default)]
+    pub env: HashMap<String, String>,
+    #[serde(default)]
+    pub timeout_ms: Option<u64>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Config {
     #[serde(default = "default_base_url")]
     pub base_url: String,
@@ -36,6 +48,10 @@ pub struct Config {
     pub extensions: Vec<String>,
     #[serde(default)]
     pub mcp_servers: Vec<McpServerConfig>,
+    #[serde(default)]
+    pub hooks: Vec<HookConfig>,
+    #[serde(default = "default_max_tool_output_bytes")]
+    pub max_tool_output_bytes: usize,
 }
 
 fn default_base_url() -> String {
@@ -58,6 +74,10 @@ fn default_tool_timeout_ms() -> u64 {
     30_000
 }
 
+fn default_max_tool_output_bytes() -> usize {
+    64 * 1024
+}
+
 impl Default for Config {
     fn default() -> Self {
         Self {
@@ -70,6 +90,8 @@ impl Default for Config {
             tool_timeout_ms: default_tool_timeout_ms(),
             extensions: Vec::new(),
             mcp_servers: Vec::new(),
+            hooks: Vec::new(),
+            max_tool_output_bytes: default_max_tool_output_bytes(),
         }
     }
 }

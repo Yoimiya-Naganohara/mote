@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
 use std::process::{Command, Stdio};
 use std::thread;
@@ -21,9 +21,11 @@ fn is_secret_name(name: &str) -> bool {
     .any(|part| upper.contains(part))
 }
 
-fn child_env(manifest: &ToolManifest) -> Vec<(String, String)> {
-    let allowed: HashSet<String> = manifest
-        .inherit_env
+pub fn child_env_for(
+    inherit_env: &[String],
+    extra: &HashMap<String, String>,
+) -> Vec<(String, String)> {
+    let allowed: HashSet<String> = inherit_env
         .iter()
         .map(|name| name.trim().to_ascii_uppercase())
         .filter(|name| !name.is_empty())
@@ -36,33 +38,46 @@ fn child_env(manifest: &ToolManifest) -> Vec<(String, String)> {
         }
         env.push((key, value));
     }
-    for (key, value) in &manifest.env {
+    for (key, value) in extra {
         env.push((key.clone(), value.clone()));
     }
     env
 }
 
-pub fn run_tool(
-    manifest: &ToolManifest,
-    arguments: &serde_json::Value,
+fn child_env(manifest: &ToolManifest) -> Vec<(String, String)> {
+    child_env_for(&manifest.inherit_env, &manifest.env)
+}
+
+pub struct ProcessOutput {
+    pub status: std::process::ExitStatus,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+pub fn run_process(
+    command: &str,
+    args: &[String],
+    envs: Vec<(String, String)>,
+    cwd: Option<&str>,
+    input: &str,
     timeout_ms: u64,
-) -> Result<String, String> {
-    let mut command = Command::new(&manifest.command);
-    command
-        .args(&manifest.args)
+) -> Result<ProcessOutput, String> {
+    let mut builder = Command::new(command);
+    builder
+        .args(args)
         .env_clear()
-        .envs(child_env(manifest))
+        .envs(envs)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    if let Some(cwd) = &manifest.cwd {
-        command.current_dir(cwd);
+    if let Some(cwd) = cwd {
+        builder.current_dir(cwd);
     }
-    let mut child = command
+    let mut child = builder
         .spawn()
-        .map_err(|error| format!("spawn `{}`: {error}", manifest.command))?;
+        .map_err(|error| format!("spawn `{command}`: {error}"))?;
 
-    let payload = format!("{arguments}\n");
+    let payload = input.to_owned();
     if let Some(mut stdin) = child.stdin.take() {
         thread::spawn(move || {
             let _ = stdin.write_all(payload.as_bytes());
@@ -82,34 +97,52 @@ pub fn run_tool(
             Err(error) => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err(format!("wait for `{}`: {error}", manifest.command));
+                return Err(format!("wait for `{command}`: {error}"));
             }
         }
         if timeout_ms > 0 && Instant::now() >= deadline {
             let _ = child.kill();
             let _ = child.wait();
-            return Err(format!(
-                "tool `{}` timed out after {timeout_ms} ms",
-                manifest.name
-            ));
+            return Err(format!("process timed out after {timeout_ms} ms"));
         }
         thread::sleep(Duration::from_millis(10));
     };
     let stdout = out_handle.join().unwrap_or_default();
     let stderr = err_handle.join().unwrap_or_default();
-    if !status.success() {
-        let text = if stderr.trim().is_empty() {
-            stdout.trim()
+    Ok(ProcessOutput {
+        status,
+        stdout,
+        stderr,
+    })
+}
+
+pub fn run_tool(
+    manifest: &ToolManifest,
+    arguments: &serde_json::Value,
+    timeout_ms: u64,
+) -> Result<String, String> {
+    let output = run_process(
+        &manifest.command,
+        &manifest.args,
+        child_env(manifest),
+        manifest.cwd.as_deref(),
+        &format!("{arguments}\n"),
+        timeout_ms,
+    )
+    .map_err(|error| format!("tool `{}`: {error}", manifest.name))?;
+    if !output.status.success() {
+        let text = if output.stderr.trim().is_empty() {
+            output.stdout.trim()
         } else {
-            stderr.trim()
+            output.stderr.trim()
         };
         return Err(format!(
             "tool `{}` exited with {}: {text}",
             manifest.name,
-            status.code().unwrap_or(-1)
+            output.status.code().unwrap_or(-1)
         ));
     }
-    Ok(stdout.trim_end().to_owned())
+    Ok(output.stdout.trim_end().to_owned())
 }
 
 fn read_all<R: Read + Send + 'static>(pipe: Option<R>) -> String {
@@ -125,7 +158,6 @@ fn read_all<R: Read + Send + 'static>(pipe: Option<R>) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
-    use std::collections::HashMap;
     use std::path::PathBuf;
 
     fn shell_manifest(command: &str, args: &[&str]) -> ToolManifest {

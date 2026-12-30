@@ -33,9 +33,13 @@ Requirements: Rust (edition 2024, 1.88+). Node/Python only if your own extension
   "system": "You are a concise assistant.",
   "max_tool_rounds": 16,
   "tool_timeout_ms": 30000,
+  "max_tool_output_bytes": 65536,
   "extensions": ["extensions"],
   "mcp_servers": [
     { "name": "files", "command": "npx", "args": ["-y", "@modelcontextprotocol/server-filesystem", "D:/work"] }
+  ],
+  "hooks": [
+    { "event": "before_turn", "command": "node", "args": ["hook.js"], "timeout_ms": 5000 }
   ]
 }
 ```
@@ -96,7 +100,17 @@ Contract:
 - tool names `job` and `tool_find` are reserved
 - `timeout_ms` defaults to config `tool_timeout_ms` (30 s)
 
-Example `extensions/echo.tool.json` + `extensions/echo.js` are in `examples/`.
+Examples in `examples/`: `echo.tool.json` + `echo.js` (basic contract), `memory.tool.json` + `memory.js` (a small JSON-file long-term memory extension, no core changes). Paths in manifest `args` resolve from the current working directory. Tool output larger than `max_tool_output_bytes` (default 64 KiB; `0` disables) is written in full to `<home>/artifacts/` and the model gets the head plus the artifact path.
+
+## Hooks
+
+Optional external process hooks in `hooks` (fail-open; failures warn on stderr and continue):
+
+- `before_turn`: stdin `{event,session,text}`; stdout plain text becomes extra context for this turn, or JSON `{"context":"...","text":"..."}` (`text` replaces the user prompt, `context` is appended to the system prompt).
+- `after_tool`: stdin `{event,session,tool,arguments,result}`; stdout plain text or JSON `{"result":"..."}` replaces the tool result (redaction/filtering).
+- `after_turn`: stdin `{event,session,text,answer}`; output ignored.
+
+Each hook gets sanitized environment plus `TINY_AGENT_HOME` and `TINY_AGENT_SESSION`; `timeout_ms` defaults to 5 s per hook.
 
 ## MCP
 
@@ -121,4 +135,4 @@ cargo fmt -- --check
 
 ## Scope / next steps
 
-This is v0.1: core loop, sessions, manifest tools, MCP, background jobs, CLI and serve protocol. Deliberately absent: UI, memory/RAG, workflow graphs, permissions/sandbox, streaming hooks, provider-specific auth beyond OpenAI-compatible bearer, MCP connection pooling, artifact offload. Add those as separate extensions/clients rather than in the core.
+This is v0.1: core loop, sessions, manifest tools, MCP, hooks, artifact offload, background jobs, CLI and serve protocol. Deliberately absent: UI, built-in memory/RAG (the `examples/memory.*` extension shows the intended path), workflow graphs, permissions/sandbox, provider-specific auth beyond OpenAI-compatible bearer, MCP connection pooling. Add those as separate extensions/clients rather than in the core.

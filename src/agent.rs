@@ -1,8 +1,12 @@
-use std::path::PathBuf;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 
 use crate::config::Config;
+use crate::hooks;
 use crate::job;
 use crate::manifest::ToolSet;
 use crate::mcp::{self, McpTool};
@@ -89,13 +93,22 @@ impl Agent {
         sink: &mut dyn EventSink,
     ) -> Result<String, String> {
         let mut messages = self.store.load(session)?;
-        let user = StoredMessage::user(input);
+        let hook_input = hooks::before_turn(&self.config.hooks, &self.home, session, input);
+        let user = StoredMessage::user(&hook_input.text);
         self.store.append(session, &user)?;
         messages.push(user);
 
-        let mut api_messages: Vec<Value> = Vec::new();
+        let mut system_parts = Vec::new();
         if !self.config.system.trim().is_empty() {
-            api_messages.push(json!({ "role": "system", "content": self.config.system }));
+            system_parts.push(self.config.system.trim().to_owned());
+        }
+        system_parts.extend(hook_input.contexts);
+        let mut api_messages: Vec<Value> = Vec::new();
+        if !system_parts.is_empty() {
+            api_messages.push(json!({
+                "role": "system",
+                "content": system_parts.join("\n\n"),
+            }));
         }
         for message in &messages {
             api_messages.push(stored_to_api(message));
@@ -124,6 +137,13 @@ impl Agent {
             self.store.append(session, &assistant)?;
             api_messages.push(stored_to_api(&assistant));
             if result.tool_calls.is_empty() {
+                hooks::after_turn(
+                    &self.config.hooks,
+                    &self.home,
+                    session,
+                    &hook_input.text,
+                    &result.text,
+                );
                 return Ok(result.text);
             }
             for (index, call) in result.tool_calls.iter().enumerate() {
@@ -154,7 +174,21 @@ impl Agent {
                     name: call.name.clone(),
                     arguments: arguments.clone(),
                 });
-                let text = self.execute_tool(session, &call.name, &arguments);
+                let raw = self.execute_tool(session, &call.name, &arguments);
+                let filtered = hooks::after_tool(
+                    &self.config.hooks,
+                    &self.home,
+                    session,
+                    &call.name,
+                    &arguments,
+                    raw,
+                );
+                let text = offload_output(
+                    &self.home,
+                    &call.name,
+                    filtered,
+                    self.config.max_tool_output_bytes,
+                );
                 sink.event(AgentEvent::ToolResult {
                     name: call.name.clone(),
                     text: text.clone(),
@@ -241,4 +275,70 @@ pub fn tool_calls_arg(calls: &[StoredToolCall]) -> Vec<(String, String)> {
         .iter()
         .map(|call| (call.name.clone(), call.arguments.clone()))
         .collect()
+}
+
+static ARTIFACT_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+fn offload_output(home: &Path, tool: &str, text: String, max_bytes: usize) -> String {
+    if max_bytes == 0 || text.len() <= max_bytes {
+        return text;
+    }
+    let dir = home.join("artifacts");
+    if let Err(error) = fs::create_dir_all(&dir) {
+        eprintln!("warning: create artifacts dir: {error}");
+        return text;
+    }
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_nanos() as u64)
+        .unwrap_or(0);
+    let count = ARTIFACT_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let safe_tool: String = tool
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-' | '.') {
+                ch
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let path = dir.join(format!("{nanos:x}-{count}-{safe_tool}.txt"));
+    if let Err(error) = fs::write(&path, &text) {
+        eprintln!("warning: write artifact {}: {error}", path.display());
+        return text;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!(
+        "{}\n\n[output truncated: {} bytes total; full output saved to {}]",
+        &text[..end],
+        text.len(),
+        path.display()
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn large_tool_outputs_are_saved_as_artifacts() {
+        let home = std::env::temp_dir().join(format!("tiny-agent-artifact-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&home);
+        let text = "x".repeat(100);
+        let result = offload_output(&home, "echo", text.clone(), 10);
+        assert!(result.starts_with("xxxxxxxxxx"));
+        assert!(result.contains("full output saved to"));
+        let path = result
+            .rsplit_once("saved to ")
+            .unwrap()
+            .1
+            .trim_end_matches(']');
+        assert_eq!(fs::read_to_string(path).unwrap(), text);
+        assert_eq!(offload_output(&home, "echo", text.clone(), 0), text);
+        let _ = fs::remove_dir_all(&home);
+    }
 }

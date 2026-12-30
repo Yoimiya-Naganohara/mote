@@ -1,5 +1,6 @@
 pub mod agent;
 pub mod config;
+pub mod hooks;
 pub mod job;
 pub mod manifest;
 pub mod mcp;

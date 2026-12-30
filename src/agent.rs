@@ -366,6 +366,65 @@ impl Agent {
         (json!({ "tools": definitions, "matches": matched }), matched)
     }
 
+    /// Build a preview of the exact context sent to the model for a session
+    /// (optionally with a hypothetical next user prompt). Does not call the
+    /// provider, run hooks, or modify the stored session.
+    pub fn inspect_context(&self, session: &str, prompt: Option<&str>) -> Result<Value, String> {
+        self.refresh_config_lenient();
+        self.refresh_manifests_lenient();
+        let config = self.config();
+        let mut stored = self.store.load(session)?;
+        let stored_count = stored.len();
+        if let Some(prompt) = prompt {
+            stored.push(StoredMessage::user(prompt));
+        }
+        let (start, omitted) = context_start(&stored, config.max_context_messages);
+        let mut system_parts = Vec::new();
+        if !config.system.trim().is_empty() {
+            system_parts.push(config.system.trim().to_owned());
+        }
+        if config.lazy_tools {
+            system_parts.push(String::from(
+                "Tool discovery is enabled: call tool_find with keywords first, then call the matching tool names.",
+            ));
+        }
+        if omitted > 0 {
+            system_parts.push(format!("[{omitted} earlier messages omitted from context]"));
+        }
+        let mut messages: Vec<Value> = Vec::new();
+        if !system_parts.is_empty() {
+            messages.push(json!({
+                "role": "system",
+                "content": system_parts.join("\n\n"),
+            }));
+        }
+        for message in &stored[start..] {
+            messages.push(stored_to_api(message));
+        }
+        let tools = self.advertised_tools(config.lazy_tools, &HashSet::new());
+        let tool_names: Vec<String> = tools
+            .iter()
+            .filter_map(|tool| tool["function"]["name"].as_str().map(str::to_owned))
+            .collect();
+        let serialized = serde_json::to_string(&messages).unwrap_or_default();
+        let chars = serialized.chars().count();
+        Ok(json!({
+            "session": session,
+            "model": config.model,
+            "base_url": config.base_url,
+            "api": if config.provider_process.is_some() { "process" } else { "openai-compatible" },
+            "lazy_tools": config.lazy_tools,
+            "stored_messages": stored_count,
+            "omitted_messages": omitted,
+            "messages": messages,
+            "tools": tools,
+            "tool_names": tool_names,
+            "context_chars": chars,
+            "approx_tokens": chars / 4,
+            "hooks": config.hooks.iter().map(|hook| hook.event.clone()).collect::<Vec<_>>(),
+        }))
+    }
+
     pub fn run_turn(
         &self,
         session: &str,
@@ -708,6 +767,33 @@ mod tests {
             .trim_end_matches(']');
         assert_eq!(fs::read_to_string(path).unwrap(), text);
         assert_eq!(offload_output(&home, "echo", text.clone(), 0), text);
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn inspect_context_builds_a_preview_without_mutating_the_session() {
+        let home = std::env::temp_dir().join(format!("tiny-agent-inspect-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&home);
+        fs::create_dir_all(&home).unwrap();
+        let config = Config {
+            system: String::from("be brief"),
+            extensions: vec![home.join("extensions").to_string_lossy().into_owned()],
+            ..Config::default()
+        };
+        let agent = Agent::new(config, home.clone()).expect("agent");
+        let preview = agent.inspect_context("s1", Some("hello")).expect("inspect");
+        assert_eq!(preview["stored_messages"], 0);
+        assert_eq!(preview["messages"][0]["role"], "system");
+        assert_eq!(preview["messages"][1]["role"], "user");
+        assert_eq!(preview["messages"][1]["content"], "hello");
+        assert!(
+            preview["tool_names"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|name| name == "tool_find")
+        );
+        assert!(agent.store().load("s1").unwrap().is_empty());
         let _ = fs::remove_dir_all(&home);
     }
 

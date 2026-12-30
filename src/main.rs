@@ -33,6 +33,92 @@ impl EventSink for PrintSink {
     }
 }
 
+fn command_inspect(args: &[String]) -> Result<(), String> {
+    let mut session = String::from("default");
+    let mut prompt: Option<String> = None;
+    let mut json_output = false;
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--session" => {
+                index += 1;
+                if let Some(value) = args.get(index) {
+                    session = value.clone();
+                }
+            }
+            "--prompt" => {
+                index += 1;
+                prompt = args.get(index).cloned();
+            }
+            "--json" => json_output = true,
+            other => {
+                if prompt.is_none() {
+                    prompt = Some(other.to_owned());
+                } else if let Some(current) = prompt.as_mut() {
+                    current.push(' ');
+                    current.push_str(other);
+                }
+            }
+        }
+        index += 1;
+    }
+    let agent = load_agent()?;
+    let context = agent.inspect_context(&session, prompt.as_deref())?;
+    if json_output {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&context).unwrap_or_default()
+        );
+        return Ok(());
+    }
+    println!(
+        "session: {}",
+        context["session"].as_str().unwrap_or_default()
+    );
+    println!("model:   {}", context["model"].as_str().unwrap_or_default());
+    println!(
+        "base:    {}",
+        context["base_url"].as_str().unwrap_or_default()
+    );
+    println!(
+        "stored:  {} message(s), omitted {}",
+        context["stored_messages"], context["omitted_messages"]
+    );
+    println!(
+        "context: ~{} chars, ~{} tokens",
+        context["context_chars"], context["approx_tokens"]
+    );
+    if let Some(tools) = context["tool_names"].as_array() {
+        let names: Vec<&str> = tools.iter().filter_map(|tool| tool.as_str()).collect();
+        println!("tools:   {}", names.join(", "));
+    }
+    if let Some(hooks) = context["hooks"].as_array()
+        && !hooks.is_empty()
+    {
+        let names: Vec<&str> = hooks.iter().filter_map(|hook| hook.as_str()).collect();
+        println!("hooks:   {}", names.join(", "));
+    }
+    println!("\n--- messages ---");
+    if let Some(messages) = context["messages"].as_array() {
+        for message in messages {
+            let role = message["role"].as_str().unwrap_or_default();
+            let content = match &message["content"] {
+                Value::String(text) => text.clone(),
+                Value::Null => String::new(),
+                other => other.to_string(),
+            };
+            let preview: String = content.chars().take(400).collect();
+            if !preview.is_empty() {
+                println!("[{role}] {preview}");
+            }
+            if message.get("tool_calls").is_some() {
+                println!("  tool_calls: {}", message["tool_calls"]);
+            }
+        }
+    }
+    Ok(())
+}
+
 struct ServeSink {
     session: String,
     id: Option<Value>,
@@ -88,6 +174,8 @@ USAGE:
   tiny-agent chat [--session ID]           interactive chat (one prompt per line)
   tiny-agent serve                         JSON-lines protocol on stdin/stdout
   tiny-agent sessions                      list saved sessions
+  tiny-agent inspect [--session ID] [--prompt TEXT] [--json]
+                                           inspect the model context preview
   tiny-agent tools                         list discovered extension tools
   tiny-agent job '<json>'                  call the built-in job tool (debugging)
   tiny-agent job-serve ...                 internal detached job runner
@@ -250,6 +338,21 @@ fn command_serve() -> Result<(), String> {
                 );
                 let _ = std::io::stdout().flush();
             }
+            "inspect" => {
+                let session = request
+                    .get("session")
+                    .and_then(Value::as_str)
+                    .unwrap_or("default");
+                let prompt = request.get("prompt").and_then(Value::as_str);
+                let response = match agent.inspect_context(session, prompt) {
+                    Ok(context) => json!({ "type": "context", "id": id, "context": context }),
+                    Err(error) => {
+                        json!({ "type": "error", "id": id, "session": session, "message": error })
+                    }
+                };
+                println!("{response}");
+                let _ = std::io::stdout().flush();
+            }
             "reload" => {
                 let response = match agent.reload_all() {
                     Ok(tools) => json!({ "type": "reloaded", "id": id, "tools": tools }),
@@ -351,6 +454,7 @@ fn main() -> ExitCode {
         "chat" => command_chat(&args[1..]),
         "serve" => command_serve(),
         "sessions" => command_sessions(),
+        "inspect" => command_inspect(&args[1..]),
         "tools" => command_tools(),
         "job" => command_job(&args[1..]),
         other => Err(format!("unknown command `{other}`; try --help")),

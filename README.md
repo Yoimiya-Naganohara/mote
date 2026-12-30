@@ -84,6 +84,7 @@ tiny-agent run --session demo "hello"
 tiny-agent chat --session demo
 tiny-agent serve
 tiny-agent sessions
+tiny-agent inspect [--session ID] [--prompt TEXT] [--json]
 tiny-agent tools
 tiny-agent job '{"operation":"start","command":"echo hi"}'
 ```
@@ -100,7 +101,9 @@ tiny-agent job '{"operation":"start","command":"echo hi"}'
 {"type":"reload","id":6}
 ```
 
-Events: `text_delta`, `tool_call`, `tool_result`, then `done` or `error`; management requests reply with `tools`, `sessions`, `reloaded` or `error`.
+Events: `text_delta`, `tool_call`, `tool_result`, then `done` or `error`; management requests reply with `tools`, `sessions`, `reloaded`, `context` or `error`.
+
+`tiny-agent inspect [--session ID] [--prompt TEXT] [--json]` (or serve `{"type":"inspect","session":"...","prompt":"..."}`) previews the exact model context without calling the provider or modifying the session: system prompt, trimmed stored messages, advertised tools, character/token estimate and configured hooks.
 
 ## Dynamic mounting
 

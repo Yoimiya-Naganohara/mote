@@ -424,6 +424,7 @@ fn command_tools() -> Result<(), String> {
                 "description": tool.description,
                 "command": tool.command,
                 "args": tool.args,
+                "persistent": tool.persistent,
                 "dangerous": tool.dangerous,
                 "path": tool.path.to_string_lossy(),
             })

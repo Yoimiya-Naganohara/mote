@@ -139,14 +139,13 @@ fn cli_run_sessions_and_tools_work() {
         .expect("tools");
     assert!(tools.status.success());
     let parsed: Value = serde_json::from_slice(&tools.stdout).expect("tools JSON");
-    assert!(
-        parsed["tools"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|tool| tool["name"] == "echo"),
-        "{parsed}"
-    );
+    let echo = parsed["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tool| tool["name"] == "echo")
+        .expect("echo tool listed");
+    assert_eq!(echo["persistent"], false);
 
     let _ = fs::remove_dir_all(&home);
 }

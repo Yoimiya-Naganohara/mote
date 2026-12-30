@@ -77,7 +77,7 @@ pub fn validate_manifest(manifest: &ToolManifest) -> Result<(), String> {
             manifest.name
         ));
     }
-    if matches!(manifest.name.as_str(), "job" | "tool_find") {
+    if matches!(manifest.name.as_str(), "job" | "tool_find") || manifest.name.starts_with("mcp__") {
         return Err(format!("tool name `{}` is reserved", manifest.name));
     }
     if manifest.command.trim().is_empty() {
@@ -188,6 +188,8 @@ mod tests {
     fn rejects_bad_names_and_parameters() {
         let reserved = r#"{ "name": "job", "command": "x" }"#;
         assert!(parse_manifest(reserved, Path::new("a")).is_err());
+        let mcp_reserved = r#"{ "name": "mcp__fake__echo", "command": "x" }"#;
+        assert!(parse_manifest(mcp_reserved, Path::new("c")).is_err());
         let bad_params = r#"{ "name": "x", "parameters": [], "command": "x" }"#;
         assert!(parse_manifest(bad_params, Path::new("b")).is_err());
     }

@@ -174,6 +174,7 @@ impl SessionStore {
             .map_err(|error| format!("open {}: {error}", path.display()))?;
         let line =
             serde_json::to_string(message).map_err(|error| format!("encode message: {error}"))?;
+        let written = line.len() as u64 + 1;
         writeln!(file, "{line}").map_err(|error| format!("write {}: {error}", path.display()))?;
         drop(file);
         let after = fs::metadata(&path)
@@ -187,8 +188,10 @@ impl SessionStore {
             let unchanged = before
                 .as_ref()
                 .is_some_and(|(len, modified)| entry.len == *len && entry.modified == *modified);
-            match (unchanged, after) {
-                (true, Some((len, modified))) => {
+            match (unchanged, before, after) {
+                (true, Some((before_len, _)), Some((len, modified)))
+                    if len == before_len + written =>
+                {
                     entry.messages.push(message.clone());
                     entry.len = len;
                     entry.modified = modified;

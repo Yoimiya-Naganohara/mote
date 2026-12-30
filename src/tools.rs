@@ -1,10 +1,11 @@
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read, Write};
+use std::path::Path;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 
@@ -147,6 +148,21 @@ pub fn run_process(
     })
 }
 
+enum WorkerCallError {
+    /// The worker returned a normal `{"error": ...}` response.
+    Tool(String),
+    /// The worker process or protocol failed; the call may be retried once.
+    Transport(String),
+}
+
+impl WorkerCallError {
+    fn message(self) -> String {
+        match self {
+            Self::Tool(message) | Self::Transport(message) => message,
+        }
+    }
+}
+
 struct Worker {
     child: Child,
     stdin: ChildStdin,
@@ -210,67 +226,169 @@ impl Worker {
         })
     }
 
-    fn call(&mut self, arguments: &Value, timeout_ms: u64) -> Result<String, String> {
+    fn call(&mut self, arguments: &Value, timeout_ms: u64) -> Result<String, WorkerCallError> {
         let request = json!({ "arguments": arguments });
-        writeln!(self.stdin, "{request}").map_err(|error| format!("write worker: {error}"))?;
+        writeln!(self.stdin, "{request}")
+            .map_err(|error| WorkerCallError::Transport(format!("write worker: {error}")))?;
         self.stdin
             .flush()
-            .map_err(|error| format!("flush worker: {error}"))?;
-        let deadline = Instant::now() + Duration::from_millis(timeout_ms.max(1));
-        loop {
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
-                return Err(format!("worker timed out after {timeout_ms} ms"));
-            }
-            let line = match self
-                .lines
-                .recv_timeout(remaining.min(Duration::from_millis(100)))
-            {
-                Ok(Some(line)) => line,
-                Ok(None) => return Err(String::from("worker closed stdout")),
-                Err(RecvTimeoutError::Timeout) => continue,
-                Err(RecvTimeoutError::Disconnected) => {
-                    return Err(String::from("worker closed stdout"));
+            .map_err(|error| WorkerCallError::Transport(format!("flush worker: {error}")))?;
+        let deadline = (timeout_ms > 0).then(|| Instant::now() + Duration::from_millis(timeout_ms));
+        let line = match deadline {
+            Some(deadline) => {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    return Err(WorkerCallError::Transport(format!(
+                        "worker timed out after {timeout_ms} ms"
+                    )));
                 }
-            };
-            let value: Value = serde_json::from_str(line.trim())
-                .map_err(|error| format!("worker returned invalid JSON: {error}"))?;
-            if let Some(error) = value.get("error").and_then(Value::as_str) {
-                return Err(error.to_owned());
+                match self.lines.recv_timeout(remaining) {
+                    Ok(Some(line)) => line,
+                    Ok(None) => {
+                        return Err(WorkerCallError::Transport(String::from(
+                            "worker closed stdout",
+                        )));
+                    }
+                    Err(RecvTimeoutError::Timeout) => {
+                        return Err(WorkerCallError::Transport(format!(
+                            "worker timed out after {timeout_ms} ms"
+                        )));
+                    }
+                    Err(RecvTimeoutError::Disconnected) => {
+                        return Err(WorkerCallError::Transport(String::from(
+                            "worker closed stdout",
+                        )));
+                    }
+                }
             }
-            if let Some(result) = value.get("result") {
-                return Ok(match result {
-                    Value::String(text) => text.clone(),
-                    other => other.to_string(),
-                });
-            }
-            return Err(String::from("worker response needs result or error"));
+            None => match self.lines.recv() {
+                Ok(Some(line)) => line,
+                Ok(None) | Err(_) => {
+                    return Err(WorkerCallError::Transport(String::from(
+                        "worker closed stdout",
+                    )));
+                }
+            },
+        };
+        let value: Value = serde_json::from_str(line.trim()).map_err(|error| {
+            WorkerCallError::Transport(format!("worker returned invalid JSON: {error}"))
+        })?;
+        if let Some(error) = value.get("error").and_then(Value::as_str) {
+            return Err(WorkerCallError::Tool(error.to_owned()));
         }
+        if let Some(result) = value.get("result") {
+            return Ok(match result {
+                Value::String(text) => text.clone(),
+                other => other.to_string(),
+            });
+        }
+        Err(WorkerCallError::Transport(String::from(
+            "worker response needs result or error",
+        )))
     }
 }
 
-fn worker_key(manifest: &ToolManifest) -> String {
-    let mut env: Vec<(&String, &String)> = manifest.env.iter().collect();
-    env.sort();
-    format!(
-        "{:?}|{}|{:?}|{:?}|{:?}|{:?}",
-        manifest.path, manifest.command, manifest.args, manifest.cwd, manifest.inherit_env, env
-    )
+struct WorkerSlot {
+    fingerprint: String,
+    worker: Arc<Mutex<Worker>>,
 }
 
-fn worker_map() -> &'static Mutex<HashMap<String, Arc<Mutex<Worker>>>> {
-    static WORKERS: OnceLock<Mutex<HashMap<String, Arc<Mutex<Worker>>>>> = OnceLock::new();
+fn file_stamp(path: &Path) -> String {
+    match std::fs::metadata(path) {
+        Ok(meta) => {
+            let modified = meta
+                .modified()
+                .ok()
+                .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+                .map(|duration| duration.as_nanos())
+                .unwrap_or_default();
+            format!("{}:{}:{modified}", path.display(), meta.len())
+        }
+        Err(_) => format!("{}:-", path.display()),
+    }
+}
+
+fn worker_identity(manifest: &ToolManifest) -> String {
+    if manifest.path.as_os_str().is_empty() {
+        format!("{}|{}|{:?}", manifest.name, manifest.command, manifest.cwd)
+    } else {
+        manifest.path.to_string_lossy().into_owned()
+    }
+}
+
+fn worker_fingerprint(manifest: &ToolManifest) -> String {
+    let mut env: Vec<(&String, &String)> = manifest.env.iter().collect();
+    env.sort();
+    let mut parts = vec![
+        manifest.command.clone(),
+        format!("{:?}", manifest.args),
+        format!("{:?}", manifest.cwd),
+        format!("{:?}", manifest.inherit_env),
+        format!("{env:?}"),
+        file_stamp(&manifest.path),
+    ];
+    if Path::new(&manifest.command).is_file() {
+        parts.push(file_stamp(Path::new(&manifest.command)));
+    }
+    for arg in &manifest.args {
+        let path = Path::new(arg);
+        let resolved = if path.is_absolute() {
+            path.to_path_buf()
+        } else if let Some(cwd) = &manifest.cwd {
+            Path::new(cwd).join(path)
+        } else {
+            path.to_path_buf()
+        };
+        if resolved.is_file() {
+            parts.push(file_stamp(&resolved));
+        }
+    }
+    parts.join("|")
+}
+
+fn worker_map() -> &'static Mutex<HashMap<String, WorkerSlot>> {
+    static WORKERS: OnceLock<Mutex<HashMap<String, WorkerSlot>>> = OnceLock::new();
     WORKERS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-fn evict_worker(key: &str, worker: &Arc<Mutex<Worker>>) {
+fn acquire_worker(manifest: &ToolManifest) -> Result<(String, Arc<Mutex<Worker>>), String> {
+    let identity = worker_identity(manifest);
+    let fingerprint = worker_fingerprint(manifest);
+    let mut stale = None;
+    let worker = {
+        let mut map = worker_map()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(slot) = map.get(&identity)
+            && slot.fingerprint == fingerprint
+        {
+            return Ok((identity, slot.worker.clone()));
+        }
+        let worker = Arc::new(Mutex::new(Worker::spawn(manifest)?));
+        if let Some(old) = map.insert(
+            identity.clone(),
+            WorkerSlot {
+                fingerprint,
+                worker: worker.clone(),
+            },
+        ) {
+            stale = Some(old.worker);
+        }
+        worker
+    };
+    drop(stale);
+    Ok((identity, worker))
+}
+
+fn evict_worker(identity: &str, worker: &Arc<Mutex<Worker>>) {
     let mut map = worker_map()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    if let Some(current) = map.get(key)
-        && Arc::ptr_eq(current, worker)
+    if map
+        .get(identity)
+        .is_some_and(|slot| Arc::ptr_eq(&slot.worker, worker))
     {
-        map.remove(key);
+        map.remove(identity);
     }
 }
 
@@ -279,21 +397,9 @@ fn run_persistent_tool(
     arguments: &Value,
     timeout_ms: u64,
 ) -> Result<String, String> {
-    let key = worker_key(manifest);
     let mut last_error = String::new();
     for attempt in 0..2 {
-        let worker = {
-            let mut map = worker_map()
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if let Some(worker) = map.get(&key) {
-                worker.clone()
-            } else {
-                let worker = Arc::new(Mutex::new(Worker::spawn(manifest)?));
-                map.insert(key.clone(), worker.clone());
-                worker
-            }
-        };
+        let (identity, worker) = acquire_worker(manifest)?;
         let result = {
             let mut guard = worker
                 .lock()
@@ -302,11 +408,12 @@ fn run_persistent_tool(
         };
         match result {
             Ok(text) => return Ok(text),
-            Err(error) if attempt == 0 => {
-                evict_worker(&key, &worker);
-                last_error = error;
+            Err(error @ WorkerCallError::Tool(_)) => return Err(error.message()),
+            Err(error @ WorkerCallError::Transport(_)) if attempt == 0 => {
+                evict_worker(&identity, &worker);
+                last_error = error.message();
             }
-            Err(error) => return Err(error),
+            Err(error @ WorkerCallError::Transport(_)) => return Err(error.message()),
         }
     }
     Err(last_error)

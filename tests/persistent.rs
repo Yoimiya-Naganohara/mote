@@ -1,3 +1,5 @@
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -15,28 +17,55 @@ fn node_available() -> bool {
         .unwrap_or(false)
 }
 
+fn unique(tag: &str) -> String {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or(0);
+    format!("{tag}-{}-{nanos}", std::process::id())
+}
+
+fn temp_dir(tag: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(unique(&format!("tiny-agent-persistent-{tag}")));
+    fs::create_dir_all(&dir).expect("temp dir");
+    dir
+}
+
+fn manifest_for(
+    name: &str,
+    script: &Path,
+    manifest_path: &Path,
+    extra_args: &[&str],
+) -> tiny_agent::manifest::ToolManifest {
+    let mut args = vec![script.to_string_lossy().into_owned()];
+    args.extend(extra_args.iter().map(|value| (*value).to_owned()));
+    let manifest = json!({
+        "name": name,
+        "description": "test worker",
+        "persistent": true,
+        "command": "node",
+        "args": args,
+        "parameters": { "type": "object", "properties": { "text": { "type": "string" } } }
+    });
+    parse_manifest(&manifest.to_string(), manifest_path).expect("manifest")
+}
+
+fn parse_worker_result(text: &str) -> (&str, &str) {
+    let (label, rest) = text.split_once(":pid=").expect("label:pid=");
+    let pid = rest.split(':').next().expect("pid");
+    (label, pid)
+}
+
 #[test]
 fn persistent_tool_reuses_one_worker_process() {
     if !node_available() {
         return;
     }
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_nanos())
-        .unwrap_or(0);
-    let worker = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+    let worker = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("examples")
         .join("echo-worker.js");
-    let manifest = json!({
-        "name": "echo_worker",
-        "description": "test worker",
-        "persistent": true,
-        "command": "node",
-        "args": [worker.to_string_lossy()],
-        "parameters": { "type": "object", "properties": { "text": { "type": "string" } } }
-    });
-    let path = std::path::PathBuf::from(format!("test-worker-{nanos}.tool.json"));
-    let manifest = parse_manifest(&manifest.to_string(), &path).expect("manifest");
+    let manifest_path = PathBuf::from(format!("{}.tool.json", unique("test-worker")));
+    let manifest = manifest_for("echo_worker", &worker, &manifest_path, &[]);
     let first = run_tool(&manifest, &json!({ "text": "one" }), 5000).expect("first call");
     let second = run_tool(&manifest, &json!({ "text": "two" }), 5000).expect("second call");
     let pid = first
@@ -47,4 +76,114 @@ fn persistent_tool_reuses_one_worker_process() {
     assert!(first.contains(":call=1"), "{first}");
     assert!(second.contains(":call=2"), "{second}");
     assert!(second.contains(&format!("pid={pid}")), "{second}");
+}
+
+#[test]
+fn persistent_tool_timeout_zero_means_no_timeout() {
+    if !node_available() {
+        return;
+    }
+    let worker = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("examples")
+        .join("echo-worker.js");
+    let manifest_path = PathBuf::from(format!("{}.tool.json", unique("test-worker-zero")));
+    let manifest = manifest_for("echo_worker", &worker, &manifest_path, &[]);
+    let result = run_tool(&manifest, &json!({ "text": "zero" }), 0).expect("timeout 0 call");
+    assert!(result.starts_with("zero:pid="), "{result}");
+}
+
+#[test]
+fn persistent_tool_reloads_changed_script() {
+    if !node_available() {
+        return;
+    }
+    let dir = temp_dir("reload");
+    let script = dir.join("worker.js");
+    let manifest_path = dir.join("worker.tool.json");
+    let write_worker = |label: &str| {
+        let body = format!(
+            "const readline = require('node:readline');\n\
+             const rl = readline.createInterface({{ input: process.stdin }});\n\
+             rl.on('line', () => process.stdout.write(JSON.stringify({{ result: `{label}:pid=${{process.pid}}` }}) + '\\n'));\n"
+        );
+        fs::write(&script, body).expect("write worker script");
+    };
+    write_worker("version-one");
+    let manifest = manifest_for("reload_worker", &script, &manifest_path, &[]);
+    let first = run_tool(&manifest, &json!({}), 5000).expect("first version");
+    assert!(first.starts_with("version-one:pid="), "{first}");
+    let (_, first_pid) = parse_worker_result(&first);
+
+    write_worker("version-two-longer");
+    let second = run_tool(&manifest, &json!({}), 5000).expect("second version");
+    assert!(second.starts_with("version-two-longer:pid="), "{second}");
+    let (_, second_pid) = parse_worker_result(&second);
+    assert_ne!(first_pid, second_pid);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn persistent_tool_does_not_retry_tool_errors() {
+    if !node_available() {
+        return;
+    }
+    let dir = temp_dir("tool-error");
+    let script = dir.join("worker.js");
+    let log = dir.join("calls.log");
+    let manifest_path = dir.join("worker.tool.json");
+    fs::write(
+        &script,
+        "const fs = require('node:fs');\n\
+         const readline = require('node:readline');\n\
+         const rl = readline.createInterface({ input: process.stdin });\n\
+         rl.on('line', () => {\n\
+           fs.appendFileSync(process.argv[2], 'x\\n');\n\
+           process.stdout.write(JSON.stringify({ error: 'bad-tool-input' }) + '\\n');\n\
+         });\n",
+    )
+    .expect("write worker script");
+    let manifest = manifest_for(
+        "error_worker",
+        &script,
+        &manifest_path,
+        &[&log.to_string_lossy()],
+    );
+    let error = run_tool(&manifest, &json!({}), 5000).expect_err("tool error");
+    assert!(error.contains("bad-tool-input"), "{error}");
+    let calls = fs::read_to_string(&log).expect("calls log");
+    assert_eq!(calls.lines().count(), 1, "{calls:?}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn persistent_tool_retries_after_worker_transport_failure() {
+    if !node_available() {
+        return;
+    }
+    let dir = temp_dir("transport");
+    let script = dir.join("worker.js");
+    let marker = dir.join("started");
+    let manifest_path = dir.join("worker.tool.json");
+    fs::write(
+        &script,
+        "const fs = require('node:fs');\n\
+         const readline = require('node:readline');\n\
+         const marker = process.argv[2];\n\
+         if (!fs.existsSync(marker)) {\n\
+           fs.writeFileSync(marker, '1');\n\
+           process.exit(0);\n\
+         }\n\
+         const rl = readline.createInterface({ input: process.stdin });\n\
+         rl.on('line', () => process.stdout.write(JSON.stringify({ result: 'recovered' }) + '\\n'));\n",
+    )
+    .expect("write worker script");
+    let manifest = manifest_for(
+        "recovery_worker",
+        &script,
+        &manifest_path,
+        &[&marker.to_string_lossy()],
+    );
+    let result = run_tool(&manifest, &json!({}), 5000).expect("recovered call");
+    assert_eq!(result, "recovered");
+    let _ = fs::remove_dir_all(&dir);
 }

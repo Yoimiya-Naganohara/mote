@@ -332,8 +332,8 @@ mod tests {
         assert_eq!(result.text, "early");
         let first_delta_at = first_delta_at.expect("text callback");
         assert!(
-            first_delta_at < Duration::from_millis(900),
-            "text was not streamed early: {first_delta_at:?}"
+            elapsed.saturating_sub(first_delta_at) >= Duration::from_millis(700),
+            "text did not arrive well before process exit: first={first_delta_at:?} total={elapsed:?}"
         );
         assert!(
             elapsed >= Duration::from_millis(1000),

@@ -395,10 +395,18 @@ fn lock_is_stale(lock: &Path) -> bool {
 
 fn ensure_runner(dir: &Path, idle_ms: u64) -> Result<RunnerMeta, String> {
     let meta_file = runner_file(dir);
-    if let Some(meta) = read_json::<RunnerMeta>(&meta_file)
-        && ping(&meta)
-    {
-        return Ok(meta);
+    if let Some(meta) = read_json::<RunnerMeta>(&meta_file) {
+        // A freshly spawned runner may be slow to enter its accept loop under
+        // load; retry briefly before treating the metadata as stale so two
+        // detached runners never compete for the same jobs directory.
+        for attempt in 0..3 {
+            if ping(&meta) {
+                return Ok(meta);
+            }
+            if attempt < 2 {
+                thread::sleep(Duration::from_millis(250));
+            }
+        }
     }
     fs::create_dir_all(dir).map_err(|error| format!("create jobs dir: {error}"))?;
     let lock = lock_file(dir);

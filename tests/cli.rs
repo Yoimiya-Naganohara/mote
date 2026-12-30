@@ -103,6 +103,11 @@ fn echo_manifest(extensions: &Path) {
     .unwrap();
 }
 
+fn write_line(stdin: &mut impl Write, line: &str) {
+    writeln!(stdin, "{line}").expect("write request");
+    stdin.flush().expect("flush");
+}
+
 #[test]
 fn cli_run_sessions_and_tools_work() {
     let home = temp_dir("run");
@@ -180,17 +185,16 @@ fn serve_handles_send_mount_unmount_and_list_sessions() {
     let mut reader = BufReader::new(stdout);
     let mut line = String::new();
 
-    let mut request = |value: Value| {
-        writeln!(stdin, "{value}").expect("write request");
-        stdin.flush().expect("flush");
-    };
     let mut read_reply = |reader: &mut BufReader<std::process::ChildStdout>| -> Value {
         line.clear();
         reader.read_line(&mut line).expect("read reply");
         serde_json::from_str(&line).expect("reply JSON")
     };
 
-    request(json!({ "type": "list_tools", "id": 1 }));
+    write_line(
+        &mut stdin,
+        &json!({ "type": "list_tools", "id": 1 }).to_string(),
+    );
     let tools = read_reply(&mut reader);
     assert_eq!(tools["type"], "tools");
     assert!(
@@ -209,7 +213,45 @@ fn serve_handles_send_mount_unmount_and_list_sessions() {
             .any(|name| name == "extra")
     );
 
-    request(json!({ "type": "mount", "id": 2, "dir": extra.to_string_lossy() }));
+    write_line(&mut stdin, "not json");
+    let invalid_json = read_reply(&mut reader);
+    assert_eq!(invalid_json["type"], "error");
+    assert!(
+        invalid_json["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("invalid request JSON"),
+        "{invalid_json}"
+    );
+
+    write_line(
+        &mut stdin,
+        &json!({ "type": "unknown", "id": 90 }).to_string(),
+    );
+    let unknown = read_reply(&mut reader);
+    assert_eq!(unknown["type"], "error");
+    assert_eq!(unknown["id"], 90);
+    assert!(
+        unknown["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("unknown request type"),
+        "{unknown}"
+    );
+
+    write_line(
+        &mut stdin,
+        &json!({ "type": "send", "id": 91, "session": "blank", "text": "" }).to_string(),
+    );
+    let empty = read_reply(&mut reader);
+    assert_eq!(empty["type"], "error");
+    assert_eq!(empty["id"], 91);
+    assert_eq!(empty["message"], "text is required");
+
+    write_line(
+        &mut stdin,
+        &json!({ "type": "mount", "id": 2, "dir": extra.to_string_lossy() }).to_string(),
+    );
     let mounted = read_reply(&mut reader);
     assert_eq!(mounted["type"], "reloaded");
     assert!(
@@ -221,7 +263,10 @@ fn serve_handles_send_mount_unmount_and_list_sessions() {
         "{mounted}"
     );
 
-    request(json!({ "type": "unmount", "id": 3, "dir": extra.to_string_lossy() }));
+    write_line(
+        &mut stdin,
+        &json!({ "type": "unmount", "id": 3, "dir": extra.to_string_lossy() }).to_string(),
+    );
     let unmounted = read_reply(&mut reader);
     assert!(
         !unmounted["tools"]
@@ -232,7 +277,10 @@ fn serve_handles_send_mount_unmount_and_list_sessions() {
         "{unmounted}"
     );
 
-    request(json!({ "type": "send", "id": 4, "session": "sv", "text": "hi" }));
+    write_line(
+        &mut stdin,
+        &json!({ "type": "send", "id": 4, "session": "sv", "text": "hi" }).to_string(),
+    );
     let mut done = Value::Null;
     let mut deltas = String::new();
     while done["type"] != "done" {
@@ -245,7 +293,10 @@ fn serve_handles_send_mount_unmount_and_list_sessions() {
     assert_eq!(deltas, "serve-answer");
     assert_eq!(done["text"], "serve-answer");
 
-    request(json!({ "type": "list_sessions", "id": 5 }));
+    write_line(
+        &mut stdin,
+        &json!({ "type": "list_sessions", "id": 5 }).to_string(),
+    );
     let sessions = read_reply(&mut reader);
     assert!(
         sessions["sessions"]
@@ -254,6 +305,18 @@ fn serve_handles_send_mount_unmount_and_list_sessions() {
             .iter()
             .any(|session| session == "sv")
     );
+
+    write_line(
+        &mut stdin,
+        &json!({ "type": "inspect", "id": 6, "session": "sv", "prompt": "next" }).to_string(),
+    );
+    let inspected = read_reply(&mut reader);
+    assert_eq!(inspected["type"], "context");
+    assert_eq!(inspected["id"], 6);
+    assert_eq!(inspected["context"]["session"], "sv");
+    assert_eq!(inspected["context"]["stored_messages"], 2);
+    let messages = inspected["context"]["messages"].as_array().unwrap();
+    assert_eq!(messages.last().unwrap()["content"], "next");
     server.join().expect("mock server");
 
     drop(stdin);

@@ -324,11 +324,11 @@ fn command_serve() -> Result<(), String> {
                 let _ = std::io::stdout().flush();
             }
             "list_sessions" => {
-                let sessions = agent.store().list()?;
-                println!(
-                    "{}",
-                    json!({ "type": "sessions", "id": id, "sessions": sessions })
-                );
+                let response = match agent.store().list() {
+                    Ok(sessions) => json!({ "type": "sessions", "id": id, "sessions": sessions }),
+                    Err(error) => json!({ "type": "error", "id": id, "message": error }),
+                };
+                println!("{response}");
                 let _ = std::io::stdout().flush();
             }
             "list_tools" => {

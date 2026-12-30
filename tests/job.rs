@@ -94,6 +94,9 @@ fn wait_for(home: &Path, session: &str, job_id: &str, states: &[&str]) -> Value 
 #[test]
 fn background_jobs_start_log_time_out_cancel_and_scope_sessions() {
     let home = temp_dir();
+    let records = home.join("jobs").join("jobs");
+    fs::create_dir_all(&records).unwrap();
+    fs::write(records.join("broken.json"), "{ not valid json").unwrap();
     let hello = if cfg!(windows) {
         "Write-Output hello; Start-Sleep -Milliseconds 250"
     } else {
@@ -189,5 +192,77 @@ fn background_jobs_start_log_time_out_cancel_and_scope_sessions() {
     );
     assert_eq!(missing["ok"], false);
 
+    let missing_id = call(&home, "s1", json!({ "operation": "status" }));
+    assert_eq!(missing_id["ok"], false);
+    assert!(
+        missing_id["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("job_id is required"),
+        "{missing_id}"
+    );
+    let unknown_id = call(
+        &home,
+        "s1",
+        json!({ "operation": "status", "job_id": "missing-job" }),
+    );
+    assert_eq!(unknown_id["ok"], false);
+    assert!(
+        unknown_id["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("job not found"),
+        "{unknown_id}"
+    );
+
+    let meta: Value =
+        serde_json::from_str(&fs::read_to_string(home.join("jobs").join("runner.json")).unwrap())
+            .unwrap();
+    let port = meta["port"].as_u64().unwrap() as u16;
+    let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    {
+        use std::io::{BufRead, BufReader, Write};
+        writeln!(stream, "{}", json!({ "operation": "list" })).unwrap();
+        stream.flush().unwrap();
+        let mut line = String::new();
+        BufReader::new(&stream).read_line(&mut line).unwrap();
+        let unauthorized: Value = serde_json::from_str(line.trim()).unwrap();
+        assert_eq!(unauthorized["ok"], false, "{unauthorized}");
+        assert_eq!(unauthorized["error"], "unauthorized");
+    }
+
     stop_runner(&home);
+}
+
+#[test]
+fn idle_runner_exits_and_removes_metadata() {
+    let home = temp_dir();
+    let data = home.join("jobs");
+    fs::create_dir_all(&data).unwrap();
+    let exe = env!("CARGO_BIN_EXE_tiny-agent");
+    let mut child = Command::new(exe)
+        .args(["job-serve", "--data-dir"])
+        .arg(&data)
+        .args(["--idle-ms", "250"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn job-serve");
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let status = loop {
+        match child.try_wait().expect("wait job-serve") {
+            Some(status) => break status,
+            None => {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "job-serve did not exit while idle"
+                );
+                thread::sleep(Duration::from_millis(50));
+            }
+        }
+    };
+    assert!(status.success(), "{status:?}");
+    assert!(!data.join("runner.json").exists());
+    let _ = fs::remove_dir_all(&home);
 }

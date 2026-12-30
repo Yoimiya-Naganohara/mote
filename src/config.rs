@@ -186,7 +186,6 @@ impl Config {
         }
         if let Ok(value) = std::env::var("TINY_AGENT_REQUEST_TIMEOUT_MS")
             && let Ok(ms) = value.trim().parse::<u64>()
-            && ms > 0
         {
             config.request_timeout_ms = ms;
         }

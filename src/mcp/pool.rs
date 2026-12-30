@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::{Value, json};
 
-use super::client::McpSession;
+use super::client::{McpError, McpSession};
 use crate::config::McpServerConfig;
 
 #[derive(Clone, Debug)]
@@ -41,8 +41,9 @@ fn sanitize(value: &str) -> String {
         .collect()
 }
 
-/// Persistent MCP connections keyed by server name. A failed request drops the
-/// cached session and reconnects once before returning the error.
+/// Persistent MCP connections keyed by server name. A transport failure drops
+/// the cached session and reconnects once; server-reported errors are returned
+/// without reconnecting or replaying the request.
 pub struct McpPool {
     servers: Vec<McpServerConfig>,
     sessions: Mutex<HashMap<String, Arc<Mutex<McpSession>>>>,
@@ -88,7 +89,7 @@ impl McpPool {
     fn with_session<T>(
         &self,
         server: &McpServerConfig,
-        mut operation: impl FnMut(&mut McpSession) -> Result<T, String>,
+        mut operation: impl FnMut(&mut McpSession) -> Result<T, McpError>,
     ) -> Result<T, String> {
         let mut last_error = String::new();
         for attempt in 0..2 {
@@ -101,11 +102,12 @@ impl McpPool {
             };
             match result {
                 Ok(value) => return Ok(value),
-                Err(error) if attempt == 0 => {
+                Err(McpError::Remote(message)) => return Err(message),
+                Err(McpError::Transport(error)) if attempt == 0 => {
                     self.evict(&server.name, &session);
                     last_error = error;
                 }
-                Err(error) => return Err(error),
+                Err(McpError::Transport(error)) => return Err(error),
             }
         }
         Err(last_error)

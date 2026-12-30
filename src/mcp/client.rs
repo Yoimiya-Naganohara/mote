@@ -12,6 +12,21 @@ use crate::config::McpServerConfig;
 const DEFAULT_TIMEOUT_MS: u64 = 30_000;
 const PROTOCOL_VERSION: &str = "2025-11-25";
 
+pub(super) enum McpError {
+    /// The connection or protocol framing failed; the session should be dropped.
+    Transport(String),
+    /// The server answered, but reported a JSON-RPC or tool-level error.
+    Remote(String),
+}
+
+impl McpError {
+    pub(super) fn message(self) -> String {
+        match self {
+            Self::Transport(message) | Self::Remote(message) => message,
+        }
+    }
+}
+
 pub struct McpSession {
     server: McpServerConfig,
     child: Child,
@@ -98,28 +113,33 @@ impl McpSession {
             lines,
             next_id: 1,
         };
-        session.request(
-            "initialize",
-            json!({
-                "protocolVersion": PROTOCOL_VERSION,
-                "capabilities": {},
-                "clientInfo": { "name": "tiny-agent", "version": env!("CARGO_PKG_VERSION") }
-            }),
-        )?;
-        session.notify("notifications/initialized")?;
+        session
+            .request(
+                "initialize",
+                json!({
+                    "protocolVersion": PROTOCOL_VERSION,
+                    "capabilities": {},
+                    "clientInfo": { "name": "tiny-agent", "version": env!("CARGO_PKG_VERSION") }
+                }),
+            )
+            .map_err(McpError::message)?;
+        session
+            .notify("notifications/initialized")
+            .map_err(McpError::message)?;
         Ok(session)
     }
 
-    fn notify(&mut self, method: &str) -> Result<(), String> {
+    fn notify(&mut self, method: &str) -> Result<(), McpError> {
         let message = json!({ "jsonrpc": "2.0", "method": method });
-        writeln!(self.stdin, "{message}")
-            .map_err(|error| format!("write MCP server `{}`: {error}", self.server.name))?;
-        self.stdin
-            .flush()
-            .map_err(|error| format!("flush MCP server `{}`: {error}", self.server.name))
+        writeln!(self.stdin, "{message}").map_err(|error| {
+            McpError::Transport(format!("write MCP server `{}`: {error}", self.server.name))
+        })?;
+        self.stdin.flush().map_err(|error| {
+            McpError::Transport(format!("flush MCP server `{}`: {error}", self.server.name))
+        })
     }
 
-    fn request(&mut self, method: &str, params: Value) -> Result<Value, String> {
+    fn request(&mut self, method: &str, params: Value) -> Result<Value, McpError> {
         let timeout =
             Duration::from_millis(self.server.timeout_ms.unwrap_or(DEFAULT_TIMEOUT_MS).max(1));
         let deadline = Instant::now() + timeout;
@@ -131,18 +151,19 @@ impl McpSession {
             "method": method,
             "params": params,
         });
-        writeln!(self.stdin, "{message}")
-            .map_err(|error| format!("write MCP server `{}`: {error}", self.server.name))?;
-        self.stdin
-            .flush()
-            .map_err(|error| format!("flush MCP server `{}`: {error}", self.server.name))?;
+        writeln!(self.stdin, "{message}").map_err(|error| {
+            McpError::Transport(format!("write MCP server `{}`: {error}", self.server.name))
+        })?;
+        self.stdin.flush().map_err(|error| {
+            McpError::Transport(format!("flush MCP server `{}`: {error}", self.server.name))
+        })?;
         loop {
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
-                return Err(format!(
+                return Err(McpError::Transport(format!(
                     "MCP server `{}` timed out waiting for `{method}`",
                     self.server.name
-                ));
+                )));
             }
             let line = match self
                 .lines
@@ -150,11 +171,17 @@ impl McpSession {
             {
                 Ok(Some(line)) => line,
                 Ok(None) => {
-                    return Err(format!("MCP server `{}` closed stdout", self.server.name));
+                    return Err(McpError::Transport(format!(
+                        "MCP server `{}` closed stdout",
+                        self.server.name
+                    )));
                 }
                 Err(RecvTimeoutError::Timeout) => continue,
                 Err(RecvTimeoutError::Disconnected) => {
-                    return Err(format!("MCP server `{}` closed stdout", self.server.name));
+                    return Err(McpError::Transport(format!(
+                        "MCP server `{}` closed stdout",
+                        self.server.name
+                    )));
                 }
             };
             let Ok(value) = serde_json::from_str::<Value>(&line) else {
@@ -167,10 +194,10 @@ impl McpSession {
                         .get("message")
                         .and_then(Value::as_str)
                         .unwrap_or("unknown error");
-                    return Err(format!(
+                    return Err(McpError::Remote(format!(
                         "MCP server `{}` error {code}: {message}",
                         self.server.name
-                    ));
+                    )));
                 }
                 return Ok(value.get("result").cloned().unwrap_or(Value::Null));
             }
@@ -191,7 +218,7 @@ impl McpSession {
         }
     }
 
-    pub(super) fn list_tools(&mut self) -> Result<Vec<Value>, String> {
+    pub(super) fn list_tools(&mut self) -> Result<Vec<Value>, McpError> {
         let mut tools = Vec::new();
         let mut cursor: Option<String> = None;
         let mut seen = HashSet::new();
@@ -216,14 +243,16 @@ impl McpSession {
         Ok(tools)
     }
 
-    pub(super) fn call_tool(&mut self, name: &str, arguments: &Value) -> Result<String, String> {
+    pub(super) fn call_tool(&mut self, name: &str, arguments: &Value) -> Result<String, McpError> {
         let result = self.request(
             "tools/call",
             json!({ "name": name, "arguments": arguments }),
         )?;
         let text = content_text(&result);
         if result.get("isError").and_then(Value::as_bool) == Some(true) {
-            return Err(format!("MCP tool `{name}` returned an error: {text}"));
+            return Err(McpError::Remote(format!(
+                "MCP tool `{name}` returned an error: {text}"
+            )));
         }
         if text.trim().is_empty() {
             Ok(result.to_string())

@@ -18,8 +18,10 @@ fn node_available() -> bool {
 }
 
 const FAKE_SERVER: &str = r#"
+const fs = require('node:fs');
 const readline = require('node:readline');
 const rl = readline.createInterface({ input: process.stdin });
+const log = process.argv[2];
 let calls = 0;
 rl.on('line', (line) => {
   let m;
@@ -31,9 +33,17 @@ rl.on('line', (line) => {
   } else if (m.method === 'tools/list') {
     reply({ tools: [{ name: 'echo', description: 'Echo text', inputSchema: { type: 'object', properties: { text: { type: 'string' } } } }] });
   } else if (m.method === 'tools/call') {
-    if (m.params.arguments.text === 'crash') process.exit(1);
+    const text = String(m.params.arguments.text);
+    if (log) fs.appendFileSync(log, text + '\n');
+    if (text === 'crash') process.exit(1);
     calls += 1;
-    reply({ content: [{ type: 'text', text: `echo:${m.params.arguments.text}:calls=${calls}` }] });
+    if (text === 'fail') {
+      reply({ isError: true, content: [{ type: 'text', text: 'tool exploded' }] });
+    } else if (text === 'bad') {
+      process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: m.id, error: { code: -32602, message: 'bad args' } }) + '\n');
+    } else {
+      reply({ content: [{ type: 'text', text: `echo:${m.params.arguments.text}:calls=${calls}` }] });
+    }
   } else if (m.id !== undefined) {
     process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: m.id, error: { code: -32601, message: 'unknown' } }) + '\n');
   }
@@ -52,11 +62,15 @@ fn mcp_pool_reuses_sessions_and_reconnects_after_failure() {
     let dir = std::env::temp_dir().join(format!("tiny-agent-mcp-{}-{nanos}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();
     let script = dir.join("fake.js");
+    let log = dir.join("calls.log");
     fs::write(&script, FAKE_SERVER).unwrap();
     let server = McpServerConfig {
         name: String::from("fake"),
         command: String::from("node"),
-        args: vec![script.to_string_lossy().into_owned()],
+        args: vec![
+            script.to_string_lossy().into_owned(),
+            log.to_string_lossy().into_owned(),
+        ],
         env: HashMap::new(),
         timeout_ms: Some(5000),
     };
@@ -75,6 +89,28 @@ fn mcp_pool_reuses_sessions_and_reconnects_after_failure() {
         .call_tool(&tools[0], &json!({ "text": "two" }))
         .expect("second call");
     assert_eq!(second, "echo:two:calls=2");
+
+    let tool_error = pool
+        .call_tool(&tools[0], &json!({ "text": "fail" }))
+        .expect_err("tool error");
+    assert!(tool_error.contains("tool exploded"), "{tool_error}");
+    let after_tool_error = pool
+        .call_tool(&tools[0], &json!({ "text": "three" }))
+        .expect("same session after tool error");
+    assert_eq!(after_tool_error, "echo:three:calls=4");
+
+    let rpc_error = pool
+        .call_tool(&tools[0], &json!({ "text": "bad" }))
+        .expect_err("RPC error");
+    assert!(rpc_error.contains("-32602"), "{rpc_error}");
+    let after_rpc_error = pool
+        .call_tool(&tools[0], &json!({ "text": "four" }))
+        .expect("same session after RPC error");
+    assert_eq!(after_rpc_error, "echo:four:calls=6");
+
+    let called = fs::read_to_string(&log).expect("calls log");
+    let called: Vec<&str> = called.lines().collect();
+    assert_eq!(called, vec!["one", "two", "fail", "three", "bad", "four"]);
 
     let failed = pool.call_tool(&tools[0], &json!({ "text": "crash" }));
     assert!(failed.is_err(), "crash should fail: {failed:?}");

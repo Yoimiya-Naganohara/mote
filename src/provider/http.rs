@@ -73,12 +73,16 @@ fn http_agent(timeout_ms: u64) -> ureq::Agent {
     {
         return agent.clone();
     }
-    let timeout = Duration::from_millis(timeout_ms.max(1));
-    let agent = ureq::AgentBuilder::new()
-        .timeout_connect(timeout.min(Duration::from_secs(15)))
-        .timeout_read(timeout)
-        .timeout_write(timeout)
-        .build();
+    let agent = if timeout_ms == 0 {
+        ureq::AgentBuilder::new().build()
+    } else {
+        let timeout = Duration::from_millis(timeout_ms);
+        ureq::AgentBuilder::new()
+            .timeout_connect(timeout.min(Duration::from_secs(15)))
+            .timeout_read(timeout)
+            .timeout_write(timeout)
+            .build()
+    };
     map.lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .insert(timeout_ms, agent.clone());

@@ -23,6 +23,12 @@ pub struct ToolManifest {
     pub cwd: Option<String>,
     #[serde(default)]
     pub dangerous: bool,
+    /// Keep one long-lived process and exchange JSON lines instead of spawning
+    /// a process per call. Worker contract: read `{"arguments": ...}` lines on
+    /// stdin, write `{"result": "..."}` or `{"error": "..."}` lines on stdout,
+    /// exit on stdin EOF.
+    #[serde(default)]
+    pub persistent: bool,
     #[serde(skip)]
     pub path: PathBuf,
 }

@@ -1,8 +1,12 @@
 use std::collections::{HashMap, HashSet};
-use std::io::{Read, Write};
-use std::process::{Command, Stdio};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
 
 use crate::manifest::ToolManifest;
 
@@ -143,11 +147,180 @@ pub fn run_process(
     })
 }
 
+struct Worker {
+    child: Child,
+    stdin: ChildStdin,
+    lines: mpsc::Receiver<Option<String>>,
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        kill_tree(&mut self.child);
+    }
+}
+
+impl Worker {
+    fn spawn(manifest: &ToolManifest) -> Result<Self, String> {
+        let mut builder = Command::new(&manifest.command);
+        builder
+            .args(&manifest.args)
+            .env_clear()
+            .envs(child_env(manifest))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        if let Some(cwd) = &manifest.cwd {
+            builder.current_dir(cwd);
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            builder.process_group(0);
+        }
+        let mut child = builder
+            .spawn()
+            .map_err(|error| format!("spawn `{}`: {error}", manifest.command))?;
+        let stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| String::from("worker has no stdin"))?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| String::from("worker has no stdout"))?;
+        let (tx, lines) = mpsc::channel();
+        thread::spawn(move || {
+            let reader = BufReader::new(stdout);
+            for line in reader.lines() {
+                match line {
+                    Ok(line) => {
+                        if tx.send(Some(line)).is_err() {
+                            break;
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+            let _ = tx.send(None);
+        });
+        Ok(Self {
+            child,
+            stdin,
+            lines,
+        })
+    }
+
+    fn call(&mut self, arguments: &Value, timeout_ms: u64) -> Result<String, String> {
+        let request = json!({ "arguments": arguments });
+        writeln!(self.stdin, "{request}").map_err(|error| format!("write worker: {error}"))?;
+        self.stdin
+            .flush()
+            .map_err(|error| format!("flush worker: {error}"))?;
+        let deadline = Instant::now() + Duration::from_millis(timeout_ms.max(1));
+        loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err(format!("worker timed out after {timeout_ms} ms"));
+            }
+            let line = match self
+                .lines
+                .recv_timeout(remaining.min(Duration::from_millis(100)))
+            {
+                Ok(Some(line)) => line,
+                Ok(None) => return Err(String::from("worker closed stdout")),
+                Err(RecvTimeoutError::Timeout) => continue,
+                Err(RecvTimeoutError::Disconnected) => {
+                    return Err(String::from("worker closed stdout"));
+                }
+            };
+            let value: Value = serde_json::from_str(line.trim())
+                .map_err(|error| format!("worker returned invalid JSON: {error}"))?;
+            if let Some(error) = value.get("error").and_then(Value::as_str) {
+                return Err(error.to_owned());
+            }
+            if let Some(result) = value.get("result") {
+                return Ok(match result {
+                    Value::String(text) => text.clone(),
+                    other => other.to_string(),
+                });
+            }
+            return Err(String::from("worker response needs result or error"));
+        }
+    }
+}
+
+fn worker_key(manifest: &ToolManifest) -> String {
+    let mut env: Vec<(&String, &String)> = manifest.env.iter().collect();
+    env.sort();
+    format!(
+        "{:?}|{}|{:?}|{:?}|{:?}|{:?}",
+        manifest.path, manifest.command, manifest.args, manifest.cwd, manifest.inherit_env, env
+    )
+}
+
+fn worker_map() -> &'static Mutex<HashMap<String, Arc<Mutex<Worker>>>> {
+    static WORKERS: OnceLock<Mutex<HashMap<String, Arc<Mutex<Worker>>>>> = OnceLock::new();
+    WORKERS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn evict_worker(key: &str, worker: &Arc<Mutex<Worker>>) {
+    let mut map = worker_map()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(current) = map.get(key)
+        && Arc::ptr_eq(current, worker)
+    {
+        map.remove(key);
+    }
+}
+
+fn run_persistent_tool(
+    manifest: &ToolManifest,
+    arguments: &Value,
+    timeout_ms: u64,
+) -> Result<String, String> {
+    let key = worker_key(manifest);
+    let mut last_error = String::new();
+    for attempt in 0..2 {
+        let worker = {
+            let mut map = worker_map()
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Some(worker) = map.get(&key) {
+                worker.clone()
+            } else {
+                let worker = Arc::new(Mutex::new(Worker::spawn(manifest)?));
+                map.insert(key.clone(), worker.clone());
+                worker
+            }
+        };
+        let result = {
+            let mut guard = worker
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            guard.call(arguments, timeout_ms)
+        };
+        match result {
+            Ok(text) => return Ok(text),
+            Err(error) if attempt == 0 => {
+                evict_worker(&key, &worker);
+                last_error = error;
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    Err(last_error)
+}
+
 pub fn run_tool(
     manifest: &ToolManifest,
     arguments: &serde_json::Value,
     timeout_ms: u64,
 ) -> Result<String, String> {
+    if manifest.persistent {
+        return run_persistent_tool(manifest, arguments, timeout_ms)
+            .map_err(|error| format!("tool `{}`: {error}", manifest.name));
+    }
     let output = run_process(
         &manifest.command,
         &manifest.args,
@@ -198,6 +371,7 @@ mod tests {
             inherit_env: Vec::new(),
             cwd: None,
             dangerous: false,
+            persistent: false,
             path: PathBuf::new(),
         }
     }

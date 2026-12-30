@@ -1,0 +1,13 @@
+{
+  "name": "echo_worker",
+  "description": "Persistent echo worker example: reuses one Node process across calls and returns text, pid and call count.",
+  "persistent": true,
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "text": { "type": "string", "description": "Text to echo." }
+    }
+  },
+  "command": "node",
+  "args": ["examples/echo-worker.js"]
+}

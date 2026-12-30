@@ -499,6 +499,80 @@ mod tests {
     }
 
     #[test]
+    fn retries_transient_http_errors_before_streaming() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind");
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            for attempt in 0..2 {
+                let (mut stream, _) = listener.accept().expect("accept");
+                let mut buffer = Vec::new();
+                let mut chunk = [0u8; 4096];
+                let header_end = loop {
+                    let read = stream.read(&mut chunk).expect("read request");
+                    if read == 0 {
+                        break None;
+                    }
+                    buffer.extend_from_slice(&chunk[..read]);
+                    if let Some(position) =
+                        buffer.windows(4).position(|window| window == b"\r\n\r\n")
+                    {
+                        break Some(position + 4);
+                    }
+                };
+                if let Some(header_end) = header_end {
+                    let headers = String::from_utf8_lossy(&buffer[..header_end]);
+                    let length = headers
+                        .lines()
+                        .find_map(|line| {
+                            let (name, value) = line.split_once(':')?;
+                            if name.eq_ignore_ascii_case("content-length") {
+                                value.trim().parse::<usize>().ok()
+                            } else {
+                                None
+                            }
+                        })
+                        .unwrap_or(0);
+                    while buffer.len() < header_end + length {
+                        let read = stream.read(&mut chunk).expect("read body");
+                        if read == 0 {
+                            break;
+                        }
+                        buffer.extend_from_slice(&chunk[..read]);
+                    }
+                }
+                if attempt == 0 {
+                    let _ = stream.write_all(
+                        b"HTTP/1.1 500 Internal Server Error\r\nContent-Type: text/plain\r\nContent-Length: 4\r\nConnection: close\r\n\r\nfail",
+                    );
+                } else {
+                    let body = "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\ndata: [DONE]\n\n";
+                    let response = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n{body}"
+                    );
+                    let _ = stream.write_all(response.as_bytes());
+                }
+                let _ = stream.flush();
+            }
+        });
+        let provider = Provider {
+            base_url: format!("http://127.0.0.1:{port}"),
+            api_key: String::new(),
+            model: String::from("m"),
+            headers: std::collections::HashMap::new(),
+            timeout_ms: 5000,
+            max_retries: 1,
+        };
+        let mut text = String::new();
+        let result = stream_chat(&provider, &[], &[], |delta| text.push_str(delta))
+            .expect("retry should succeed");
+        assert_eq!(text, "ok");
+        assert_eq!(result.text, "ok");
+        server.join().expect("server");
+    }
+
+    #[test]
     fn classifies_retryable_errors() {
         assert!(is_retryable("provider HTTP 500: boom"));
         assert!(is_retryable("provider HTTP 429: slow down"));

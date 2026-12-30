@@ -1,0 +1,88 @@
+use std::collections::HashMap;
+use std::fs;
+use std::process::{Command, Stdio};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde_json::json;
+use tiny_agent::config::McpServerConfig;
+use tiny_agent::mcp::McpPool;
+
+fn node_available() -> bool {
+    Command::new("node")
+        .arg("--version")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|status| status.success())
+        .unwrap_or(false)
+}
+
+const FAKE_SERVER: &str = r#"
+const readline = require('node:readline');
+const rl = readline.createInterface({ input: process.stdin });
+let calls = 0;
+rl.on('line', (line) => {
+  let m;
+  try { m = JSON.parse(line); } catch { return; }
+  const reply = (result) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: m.id, result }) + '\n');
+  if (m.method === 'initialize') {
+    reply({ protocolVersion: '2025-11-25', capabilities: { tools: {} }, serverInfo: { name: 'fake', version: '0' } });
+  } else if (m.method === 'notifications/initialized') {
+  } else if (m.method === 'tools/list') {
+    reply({ tools: [{ name: 'echo', description: 'Echo text', inputSchema: { type: 'object', properties: { text: { type: 'string' } } } }] });
+  } else if (m.method === 'tools/call') {
+    if (m.params.arguments.text === 'crash') process.exit(1);
+    calls += 1;
+    reply({ content: [{ type: 'text', text: `echo:${m.params.arguments.text}:calls=${calls}` }] });
+  } else if (m.id !== undefined) {
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: m.id, error: { code: -32601, message: 'unknown' } }) + '\n');
+  }
+});
+"#;
+
+#[test]
+fn mcp_pool_reuses_sessions_and_reconnects_after_failure() {
+    if !node_available() {
+        return;
+    }
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or(0);
+    let dir = std::env::temp_dir().join(format!("tiny-agent-mcp-{}-{nanos}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let script = dir.join("fake.js");
+    fs::write(&script, FAKE_SERVER).unwrap();
+    let server = McpServerConfig {
+        name: String::from("fake"),
+        command: String::from("node"),
+        args: vec![script.to_string_lossy().into_owned()],
+        env: HashMap::new(),
+        timeout_ms: Some(5000),
+    };
+    let pool = McpPool::new(vec![server]);
+    let (tools, errors) = pool.discover_tools();
+    assert!(errors.is_empty(), "{errors:?}");
+    assert_eq!(tools.len(), 1);
+    assert_eq!(tools[0].registered_name, "mcp__fake__echo");
+    assert!(tools[0].description.contains("MCP fake"));
+
+    let first = pool
+        .call_tool(&tools[0], &json!({ "text": "one" }))
+        .expect("first call");
+    assert_eq!(first, "echo:one:calls=1");
+    let second = pool
+        .call_tool(&tools[0], &json!({ "text": "two" }))
+        .expect("second call");
+    assert_eq!(second, "echo:two:calls=2");
+
+    let failed = pool.call_tool(&tools[0], &json!({ "text": "crash" }));
+    assert!(failed.is_err(), "crash should fail: {failed:?}");
+    let after = pool
+        .call_tool(&tools[0], &json!({ "text": "again" }))
+        .expect("reconnected call");
+    assert_eq!(after, "echo:again:calls=1");
+
+    drop(pool);
+    let _ = fs::remove_dir_all(&dir);
+}

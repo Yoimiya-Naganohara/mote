@@ -54,6 +54,30 @@ pub struct ProcessOutput {
     pub stderr: String,
 }
 
+fn kill_tree(child: &mut std::process::Child) {
+    let pid = child.id();
+    #[cfg(windows)]
+    {
+        let _ = Command::new("taskkill")
+            .args(["/T", "/F", "/PID", &pid.to_string()])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    #[cfg(unix)]
+    {
+        // SAFETY: the child leads its own process group; a stale pid is
+        // rejected by the kernel (ESRCH) and is safe.
+        unsafe {
+            libc::kill(-(pid as i32), libc::SIGKILL);
+            libc::kill(pid as i32, libc::SIGKILL);
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
 pub fn run_process(
     command: &str,
     args: &[String],
@@ -72,6 +96,11 @@ pub fn run_process(
         .stderr(Stdio::piped());
     if let Some(cwd) = cwd {
         builder.current_dir(cwd);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        builder.process_group(0);
     }
     let mut child = builder
         .spawn()
@@ -95,14 +124,12 @@ pub fn run_process(
             Ok(Some(status)) => break status,
             Ok(None) => {}
             Err(error) => {
-                let _ = child.kill();
-                let _ = child.wait();
+                kill_tree(&mut child);
                 return Err(format!("wait for `{command}`: {error}"));
             }
         }
         if timeout_ms > 0 && Instant::now() >= deadline {
-            let _ = child.kill();
-            let _ = child.wait();
+            kill_tree(&mut child);
             return Err(format!("process timed out after {timeout_ms} ms"));
         }
         thread::sleep(Duration::from_millis(10));
@@ -184,6 +211,32 @@ mod tests {
         };
         let result = run_tool(&manifest, &json!({}), 5000).expect("run tool");
         assert!(result.contains("hello"), "{result}");
+    }
+
+    #[test]
+    fn timeout_kills_the_process() {
+        let (command, args) = if cfg!(windows) {
+            (
+                String::from("ping"),
+                vec![
+                    String::from("-n"),
+                    String::from("20"),
+                    String::from("127.0.0.1"),
+                ],
+            )
+        } else {
+            (
+                String::from("sh"),
+                vec![String::from("-c"), String::from("sleep 20")],
+            )
+        };
+        let started = Instant::now();
+        let error = match run_process(&command, &args, Vec::new(), None, "", 150) {
+            Ok(_) => panic!("process should time out"),
+            Err(error) => error,
+        };
+        assert!(error.contains("timed out"), "{error}");
+        assert!(started.elapsed() < Duration::from_secs(5));
     }
 
     #[test]

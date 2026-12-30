@@ -24,13 +24,22 @@ pub struct McpSession {
 impl Drop for McpSession {
     fn drop(&mut self) {
         let pid = self.child.id();
-        if cfg!(windows) {
+        #[cfg(windows)]
+        {
             let _ = Command::new("taskkill")
                 .args(["/T", "/F", "/PID", &pid.to_string()])
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
                 .status();
+        }
+        #[cfg(unix)]
+        {
+            // SAFETY: the server leads its own process group; stale pids are
+            // rejected by the kernel.
+            unsafe {
+                libc::kill(-(pid as i32), libc::SIGKILL);
+            }
         }
         let _ = self.child.kill();
         let _ = self.child.wait();
@@ -46,6 +55,11 @@ impl McpSession {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            command.process_group(0);
+        }
         let mut child = command
             .spawn()
             .map_err(|error| format!("spawn MCP server `{}`: {error}", server.name))?;

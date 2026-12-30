@@ -134,13 +134,23 @@ impl Default for Config {
 }
 
 impl Config {
+    pub fn config_file(home: &std::path::Path) -> PathBuf {
+        home.join("config.json")
+    }
+
     pub fn load() -> Result<(Self, PathBuf), String> {
         let home = home_dir();
-        let path = home.join("config.json");
+        let config = Self::load_from(&home)?;
+        Ok((config, home))
+    }
+
+    pub fn load_from(home: &std::path::Path) -> Result<Self, String> {
+        let path = Self::config_file(home);
         let mut config = if path.is_file() {
             let text = fs::read_to_string(&path)
                 .map_err(|error| format!("read {}: {error}", path.display()))?;
-            serde_json::from_str(&text)
+            let text = text.trim_start_matches('\u{feff}');
+            serde_json::from_str(text)
                 .map_err(|error| format!("parse {}: {error}", path.display()))?
         } else {
             Config::default()
@@ -212,7 +222,7 @@ impl Config {
             let default = home.join("extensions").to_string_lossy().into_owned();
             config.extensions.push(default);
         }
-        Ok((config, home))
+        Ok(config)
     }
 
     pub fn api_key(&self) -> String {

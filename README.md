@@ -106,8 +106,8 @@ Events: `text_delta`, `tool_call`, `tool_result`, then `done` or `error`; manage
 
 - Extension manifest directories are rescanned at the start of every turn: dropping or removing a `*.tool.json` in a configured extension directory takes effect on the next turn with no restart, and an invalid manifest only warns while keeping the previous catalog.
 - Tool scripts are executed fresh per call, so editing the script takes effect on the next tool call.
-- `serve` can also mount/unmount extra directories at runtime (`mount`/`unmount`) and re-discover MCP tools (`reload`); `mount` directories are process-local until added to `extensions` in config.
-- CLI `chat`/`run` reload manifests per turn too; config/MCP server list changes still need a restart.
+- `serve` can also mount/unmount extra directories at runtime (`mount`/`unmount`) and reload config/MCP tools (`reload`); `mount` directories are process-local until added to `extensions` in config.
+- CLI `chat`/`run` watch `config.json` mtime per turn and hot-reload model/provider/headers/hooks/lazy_tools/extensions/mcp_servers when it changes; invalid config warns and keeps the previous state. Provider-process/HTTP configs take effect next turn; `provider_process` scripts are spawned per turn so editing the script also takes effect next turn.
 
 ## Tool extensions
 

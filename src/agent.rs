@@ -38,13 +38,14 @@ struct Catalog {
 }
 
 pub struct Agent {
-    config: Config,
+    config: RwLock<Config>,
     home: PathBuf,
     store: SessionStore,
-    extension_dirs: Vec<PathBuf>,
+    extension_dirs: Mutex<Vec<PathBuf>>,
     extra_dirs: Mutex<Vec<PathBuf>>,
     catalog: RwLock<Catalog>,
-    mcp_pool: McpPool,
+    mcp_pool: RwLock<McpPool>,
+    config_mtime: Mutex<Option<SystemTime>>,
 }
 
 impl Agent {
@@ -57,22 +58,29 @@ impl Agent {
             eprintln!("warning: {error}");
         }
         let store = SessionStore::new(&home);
+        let mtime = fs::metadata(Config::config_file(&home))
+            .and_then(|meta| meta.modified())
+            .ok();
         Ok(Self {
-            config,
+            config: RwLock::new(config),
             home,
             store,
-            extension_dirs,
+            extension_dirs: Mutex::new(extension_dirs),
             extra_dirs: Mutex::new(Vec::new()),
             catalog: RwLock::new(Catalog {
                 manifests,
                 mcp_tools,
             }),
-            mcp_pool,
+            mcp_pool: RwLock::new(mcp_pool),
+            config_mtime: Mutex::new(mtime),
         })
     }
 
-    pub fn config(&self) -> &Config {
-        &self.config
+    pub fn config(&self) -> Config {
+        self.config
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
     }
 
     pub fn home(&self) -> &std::path::Path {
@@ -120,7 +128,11 @@ impl Agent {
     }
 
     fn all_extension_dirs(&self) -> Vec<PathBuf> {
-        let mut dirs = self.extension_dirs.clone();
+        let mut dirs = self
+            .extension_dirs
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
         dirs.extend(
             self.extra_dirs
                 .lock()
@@ -129,6 +141,75 @@ impl Agent {
                 .cloned(),
         );
         dirs
+    }
+
+    fn config_file_mtime(&self) -> Option<SystemTime> {
+        fs::metadata(Config::config_file(&self.home))
+            .and_then(|meta| meta.modified())
+            .ok()
+    }
+
+    /// Reload `config.json` and replace the live config, extension dirs,
+    /// manifests and MCP pool. Keeps the previous state if parsing/loading fails.
+    pub fn reload_config(&self) -> Result<Vec<String>, String> {
+        let new_config = Config::load_from(&self.home)?;
+        let config_dirs = new_config.extension_paths(&self.home);
+        let mut dirs = config_dirs.clone();
+        dirs.extend(
+            self.extra_dirs
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .iter()
+                .cloned(),
+        );
+        let manifests = ToolSet::load(&dirs)?;
+        let pool = McpPool::new(new_config.mcp_servers.clone());
+        let (mcp_tools, errors) = pool.discover_tools();
+        for error in errors {
+            eprintln!("warning: {error}");
+        }
+        *self
+            .config
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = new_config;
+        *self
+            .extension_dirs
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = config_dirs;
+        *self
+            .mcp_pool
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = pool;
+        let mut catalog = self
+            .catalog
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        catalog.manifests = manifests;
+        catalog.mcp_tools = mcp_tools;
+        drop(catalog);
+        *self
+            .config_mtime
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = self.config_file_mtime();
+        Ok(self.tool_names())
+    }
+
+    fn refresh_config_lenient(&self) {
+        let current = self.config_file_mtime();
+        let seen = *self
+            .config_mtime
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if current == seen {
+            return;
+        }
+        if let Err(error) = self.reload_config() {
+            eprintln!("warning: config reload skipped: {error}");
+            *self
+                .config_mtime
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) = current;
+        }
     }
 
     /// Explicitly rescan extension manifests and replace the catalog. Invalid
@@ -152,7 +233,11 @@ impl Agent {
 
     /// Re-run MCP discovery for the configured servers.
     pub fn reload_mcp(&self) -> Vec<String> {
-        let (tools, errors) = self.mcp_pool.discover_tools();
+        let (tools, errors) = self
+            .mcp_pool
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .discover_tools();
         for error in errors {
             eprintln!("warning: {error}");
         }
@@ -163,14 +248,9 @@ impl Agent {
         self.tool_names()
     }
 
-    /// Rescan manifests and re-discover MCP tools.
+    /// Reload config, rescan manifests and re-discover MCP tools.
     pub fn reload_all(&self) -> Result<Vec<String>, String> {
-        let manifests = ToolSet::load(&self.all_extension_dirs())?;
-        self.catalog
-            .write()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .manifests = manifests;
-        Ok(self.reload_mcp())
+        self.reload_config()
     }
 
     /// Mount another manifest directory at runtime (persists only for this
@@ -184,7 +264,12 @@ impl Agent {
             .extra_dirs
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if !extra.contains(&path) && !self.extension_dirs.contains(&path) {
+        let configured = self
+            .extension_dirs
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .contains(&path);
+        if !extra.contains(&path) && !configured {
             extra.push(path);
         }
         drop(extra);
@@ -287,24 +372,26 @@ impl Agent {
         input: &str,
         sink: &mut dyn EventSink,
     ) -> Result<String, String> {
+        self.refresh_config_lenient();
         self.refresh_manifests_lenient();
+        let config = self.config();
         let mut messages = self.store.load(session)?;
-        let hook_input = hooks::before_turn(&self.config.hooks, &self.home, session, input);
+        let hook_input = hooks::before_turn(&config.hooks, &self.home, session, input);
         let user = StoredMessage::user(&hook_input.text);
         self.store.append(session, &user)?;
         messages.push(user);
 
         let mut system_parts = Vec::new();
-        if !self.config.system.trim().is_empty() {
-            system_parts.push(self.config.system.trim().to_owned());
+        if !config.system.trim().is_empty() {
+            system_parts.push(config.system.trim().to_owned());
         }
-        if self.config.lazy_tools {
+        if config.lazy_tools {
             system_parts.push(String::from(
                 "Tool discovery is enabled: call tool_find with keywords first, then call the matching tool names.",
             ));
         }
         system_parts.extend(hook_input.contexts);
-        let (start, omitted) = context_start(&messages, self.config.max_context_messages);
+        let (start, omitted) = context_start(&messages, config.max_context_messages);
         if omitted > 0 {
             system_parts.push(format!("[{omitted} earlier messages omitted from context]"));
         }
@@ -320,28 +407,24 @@ impl Agent {
         }
 
         let provider = Provider {
-            base_url: self.config.base_url.clone(),
-            api_key: self.config.api_key(),
-            model: self.config.model.clone(),
-            headers: self.config.headers.clone(),
-            timeout_ms: self.config.request_timeout_ms,
-            max_retries: self.config.max_retries,
+            base_url: config.base_url.clone(),
+            api_key: config.api_key(),
+            model: config.model.clone(),
+            headers: config.headers.clone(),
+            timeout_ms: config.request_timeout_ms,
+            max_retries: config.max_retries,
         };
-        let process_provider = self.config.provider_process.as_ref().map(|config| {
-            ProcessProvider::from_config(
-                config,
-                self.config.request_timeout_ms,
-                self.config.max_retries,
-            )
+        let process_provider = config.provider_process.as_ref().map(|process| {
+            ProcessProvider::from_config(process, config.request_timeout_ms, config.max_retries)
         });
-        let max_rounds = self.config.max_tool_rounds.max(1);
-        let lazy = self.config.lazy_tools;
+        let max_rounds = config.max_tool_rounds.max(1);
+        let lazy = config.lazy_tools;
         let mut active: HashSet<String> = HashSet::new();
 
         for _ in 0..max_rounds {
             let tools = self.advertised_tools(lazy, &active);
             let result = if let Some(process) = &process_provider {
-                process.stream_chat(&self.config.model, &api_messages, &tools, |delta| {
+                process.stream_chat(&config.model, &api_messages, &tools, |delta| {
                     sink.event(AgentEvent::TextDelta(delta.to_owned()));
                 })?
             } else {
@@ -361,7 +444,7 @@ impl Agent {
             api_messages.push(stored_to_api(&assistant));
             if result.tool_calls.is_empty() {
                 hooks::after_turn(
-                    &self.config.hooks,
+                    &config.hooks,
                     &self.home,
                     session,
                     &hook_input.text,
@@ -407,10 +490,10 @@ impl Agent {
                         call.name
                     )
                 } else {
-                    self.execute_tool(session, &call.name, &arguments)
+                    self.execute_tool(session, &call.name, &arguments, &config)
                 };
                 let filtered = hooks::after_tool(
-                    &self.config.hooks,
+                    &config.hooks,
                     &self.home,
                     session,
                     &call.name,
@@ -421,7 +504,7 @@ impl Agent {
                     &self.home,
                     &call.name,
                     filtered,
-                    self.config.max_tool_output_bytes,
+                    config.max_tool_output_bytes,
                 );
                 sink.event(AgentEvent::ToolResult {
                     name: call.name.clone(),
@@ -437,7 +520,13 @@ impl Agent {
         ))
     }
 
-    fn execute_tool(&self, session: &str, name: &str, arguments: &Value) -> String {
+    fn execute_tool(
+        &self,
+        session: &str,
+        name: &str,
+        arguments: &Value,
+        config: &Config,
+    ) -> String {
         if name == "job" {
             return job::handle_tool(&self.home, session, arguments).to_string();
         }
@@ -451,7 +540,11 @@ impl Agent {
                 .find(|tool| tool.registered_name == name)
                 .cloned();
             if let Some(tool) = tool {
-                return match self.mcp_pool.call_tool(&tool, arguments) {
+                let pool = self
+                    .mcp_pool
+                    .read()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                return match pool.call_tool(&tool, arguments) {
                     Ok(text) => text,
                     Err(error) => format!("tool error: {error}"),
                 };
@@ -468,7 +561,7 @@ impl Agent {
         let Some(manifest) = manifest else {
             return format!("tool error: unknown tool `{name}`");
         };
-        match run_tool(&manifest, arguments, self.config.tool_timeout_ms) {
+        match run_tool(&manifest, arguments, config.tool_timeout_ms) {
             Ok(text) => text,
             Err(error) => format!("tool error: {error}"),
         }
@@ -615,6 +708,29 @@ mod tests {
             .trim_end_matches(']');
         assert_eq!(fs::read_to_string(path).unwrap(), text);
         assert_eq!(offload_output(&home, "echo", text.clone(), 0), text);
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn config_json_is_hot_reloaded() {
+        let home = std::env::temp_dir().join(format!("tiny-agent-reload-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&home);
+        fs::create_dir_all(&home).unwrap();
+        fs::write(
+            home.join("config.json"),
+            json!({ "model": "model-a", "extensions": [] }).to_string(),
+        )
+        .unwrap();
+        let config = Config::load_from(&home).expect("config");
+        let agent = Agent::new(config, home.clone()).expect("agent");
+        assert_eq!(agent.config().model, "model-a");
+        fs::write(
+            home.join("config.json"),
+            json!({ "model": "model-b", "extensions": [] }).to_string(),
+        )
+        .unwrap();
+        agent.reload_config().expect("reload");
+        assert_eq!(agent.config().model, "model-b");
         let _ = fs::remove_dir_all(&home);
     }
 

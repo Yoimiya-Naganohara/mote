@@ -139,12 +139,26 @@ fn command_run(args: &[String]) -> Result<(), String> {
 }
 
 fn command_chat(args: &[String]) -> Result<(), String> {
+    use std::io::BufRead;
     let (session, _) = parse_common(args);
     let session = session.unwrap_or_else(|| String::from("default"));
     let agent = load_agent()?;
+    eprintln!("tiny-agent chat (session: {session}) — Ctrl+Z then Enter to exit");
     let stdin = std::io::stdin();
-    for line in stdin.lock().lines() {
-        let line = line.map_err(|error| format!("read stdin: {error}"))?;
+    let mut reader = stdin.lock();
+    let mut bytes = Vec::new();
+    loop {
+        eprint!("> ");
+        let _ = std::io::stderr().flush();
+        bytes.clear();
+        let read = reader
+            .read_until(b'\n', &mut bytes)
+            .map_err(|error| format!("read stdin: {error}"))?;
+        if read == 0 {
+            eprintln!();
+            break;
+        }
+        let line = String::from_utf8_lossy(&bytes);
         let prompt = line.trim();
         if prompt.is_empty() {
             continue;

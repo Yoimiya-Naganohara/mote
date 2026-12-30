@@ -6,10 +6,10 @@ external process tools, MCP servers, hooks, or the serve protocol.
 ## Layout
 
 - `src/agent.rs` — agent loop, tool dispatch, dynamic catalog, artifacts
-- `src/provider.rs` — OpenAI-compatible streaming HTTP provider
+- `src/provider/` — streaming HTTP and external process providers, SSE/JSON parsers
 - `src/store.rs` — JSONL sessions
-- `src/manifest.rs` / `src/tools.rs` — process tool manifests and execution
-- `src/mcp.rs` — MCP stdio client
+- `src/manifest.rs` / `src/tools/` — tool manifests, env filtering, one-shot processes, persistent workers
+- `src/mcp/` — MCP stdio client and persistent connection pool
 - `src/job.rs` — detached background job runner/client (`job-serve`)
 - `src/hooks.rs` — before_turn / after_tool / after_turn hooks
 - `src/config.rs` — config file/env loading

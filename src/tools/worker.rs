@@ -155,6 +155,16 @@ impl Worker {
 struct WorkerSlot {
     fingerprint: String,
     worker: Arc<Mutex<Worker>>,
+    last_used: Instant,
+}
+
+const WORKER_LIMIT: usize = 64;
+
+fn idle_victim(map: &HashMap<String, WorkerSlot>, keep: &str) -> Option<String> {
+    map.iter()
+        .filter(|(key, slot)| key.as_str() != keep && Arc::strong_count(&slot.worker) == 1)
+        .min_by_key(|(_, slot)| slot.last_used)
+        .map(|(key, _)| key.clone())
 }
 
 fn file_stamp(path: &Path) -> String {
@@ -219,14 +229,24 @@ fn acquire_worker(manifest: &ToolManifest) -> Result<(String, Arc<Mutex<Worker>>
     let identity = worker_identity(manifest);
     let fingerprint = worker_fingerprint(manifest);
     let mut stale = None;
+    let mut evicted = Vec::new();
     let worker = {
         let mut map = worker_map()
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if let Some(slot) = map.get(&identity)
+        if let Some(slot) = map.get_mut(&identity)
             && slot.fingerprint == fingerprint
         {
+            slot.last_used = Instant::now();
             return Ok((identity, slot.worker.clone()));
+        }
+        while map.len() >= WORKER_LIMIT {
+            let Some(victim) = idle_victim(&map, &identity) else {
+                break;
+            };
+            if let Some(slot) = map.remove(&victim) {
+                evicted.push(slot);
+            }
         }
         let worker = Arc::new(Mutex::new(Worker::spawn(manifest)?));
         if let Some(old) = map.insert(
@@ -234,13 +254,15 @@ fn acquire_worker(manifest: &ToolManifest) -> Result<(String, Arc<Mutex<Worker>>
             WorkerSlot {
                 fingerprint,
                 worker: worker.clone(),
+                last_used: Instant::now(),
             },
         ) {
-            stale = Some(old.worker);
+            stale = Some(old);
         }
         worker
     };
     drop(stale);
+    drop(evicted);
     Ok((identity, worker))
 }
 
@@ -314,4 +336,60 @@ pub fn run_tool(
         ));
     }
     Ok(output.stdout.trim_end().to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::path::PathBuf;
+    use std::process::{Command, Stdio};
+
+    fn idle_worker() -> Arc<Mutex<Worker>> {
+        let manifest = ToolManifest {
+            name: String::from("evict"),
+            description: String::new(),
+            parameters: json!({ "type": "object" }),
+            command: String::from("node"),
+            args: vec![String::from("-e"), String::from("process.stdin.resume();")],
+            env: HashMap::new(),
+            inherit_env: Vec::new(),
+            cwd: None,
+            dangerous: false,
+            persistent: true,
+            path: PathBuf::from("evict.tool.json"),
+        };
+        Arc::new(Mutex::new(Worker::spawn(&manifest).expect("spawn worker")))
+    }
+
+    #[test]
+    fn evicts_oldest_idle_worker_but_keeps_busy_and_selected_workers() {
+        if !Command::new("node")
+            .arg("--version")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map(|status| status.success())
+            .unwrap_or(false)
+        {
+            return;
+        }
+        let now = Instant::now();
+        let mut map = HashMap::new();
+        for (key, age) in [("old", 30), ("busy", 20), ("mid", 10), ("recent", 0)] {
+            map.insert(
+                key.to_owned(),
+                WorkerSlot {
+                    fingerprint: String::from("same"),
+                    worker: idle_worker(),
+                    last_used: now - Duration::from_secs(age),
+                },
+            );
+        }
+        let held = map.get("busy").unwrap().worker.clone();
+        assert_eq!(idle_victim(&map, "recent").as_deref(), Some("old"));
+        assert_eq!(idle_victim(&map, "old").as_deref(), Some("mid"));
+        drop(held);
+        assert_eq!(idle_victim(&map, "old").as_deref(), Some("busy"));
+    }
 }

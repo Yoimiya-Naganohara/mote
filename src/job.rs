@@ -539,6 +539,7 @@ struct State {
     idle_ms: u64,
     last_activity: u64,
     jobs: HashMap<String, JobRecord>,
+    shutdown: bool,
 }
 
 type Shared = Arc<Mutex<State>>;
@@ -1018,10 +1019,17 @@ fn dispatch(shared: &Shared, request: &Value) -> Value {
         .get("token")
         .and_then(Value::as_str)
         .unwrap_or_default();
-    if token != lock(shared).token {
-        return error_response("unauthorized");
+    {
+        let mut guard = lock(shared);
+        if token != guard.token {
+            return error_response("unauthorized");
+        }
+        guard.last_activity = now_ms();
+        if request.get("operation").and_then(Value::as_str) == Some("shutdown") {
+            guard.shutdown = true;
+            return json!({ "ok": true });
+        }
     }
-    lock(shared).last_activity = now_ms();
     match request
         .get("operation")
         .and_then(Value::as_str)
@@ -1098,6 +1106,7 @@ pub fn serve(args: &[String]) -> ! {
         idle_ms,
         last_activity: now_ms(),
         jobs: HashMap::new(),
+        shutdown: false,
     }));
     load_jobs(&shared);
     let listener = match TcpListener::bind(("127.0.0.1", 0)) {
@@ -1131,9 +1140,10 @@ pub fn serve(args: &[String]) -> ! {
         let should_exit = {
             let guard = lock(&shared);
             let running = guard.jobs.values().any(|job| job.state == "running");
-            guard.idle_ms > 0
-                && !running
-                && now_ms().saturating_sub(guard.last_activity) >= guard.idle_ms
+            guard.shutdown
+                || (guard.idle_ms > 0
+                    && !running
+                    && now_ms().saturating_sub(guard.last_activity) >= guard.idle_ms)
         };
         if should_exit {
             let current = read_json::<RunnerMeta>(&runner_file(&dir));

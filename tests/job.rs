@@ -44,29 +44,25 @@ fn stop_runner(home: &Path) {
     let meta = fs::read_to_string(home.join("jobs").join("runner.json"))
         .ok()
         .and_then(|text| serde_json::from_str::<Value>(&text).ok());
-    if let Some(pid) = meta
-        .as_ref()
-        .and_then(|value| value.get("pid"))
-        .and_then(Value::as_u64)
-    {
-        if cfg!(windows) {
-            let _ = Command::new("taskkill")
-                .args(["/T", "/F", "/PID", &pid.to_string()])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status();
-        } else {
-            let _ = Command::new("kill")
-                .args(["-9", &pid.to_string()])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status();
+    if let Some(meta) = &meta {
+        let port = meta.get("port").and_then(Value::as_u64).unwrap_or(0);
+        let token = meta
+            .get("token")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        if port > 0
+            && let Ok(mut stream) = std::net::TcpStream::connect(("127.0.0.1", port as u16))
+        {
+            use std::io::{BufRead, BufReader, Write};
+            let request = json!({ "operation": "shutdown", "token": token });
+            let _ = writeln!(stream, "{request}");
+            let _ = stream.flush();
+            let mut line = String::new();
+            let _ = BufReader::new(stream).read_line(&mut line);
         }
     }
-    for _ in 0..30 {
-        thread::sleep(Duration::from_millis(50));
+    for _ in 0..50 {
+        thread::sleep(Duration::from_millis(100));
         if fs::remove_dir_all(home).is_ok() {
             return;
         }

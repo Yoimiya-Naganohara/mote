@@ -138,6 +138,8 @@ Contract:
 - tool names `job` and `tool_find` are reserved
 - `timeout_ms` defaults to config `tool_timeout_ms` (30 s)
 
+When one assistant turn emits multiple tool calls, independent calls run concurrently and their results are stored and emitted in the original call order. Batches containing `tool_find` stay sequential so lazy tool activation remains deterministic.
+
 Examples in `examples/`: `echo.tool.json` + `echo.js` (basic contract), `echo-worker.tool.json` + `echo-worker.js` (persistent worker contract), `memory.tool.json` + `memory.js` (a small JSON-file long-term memory extension, no core changes), and `devtools/` (`read_file`, `write_file`, `sh` backed by `devtools.js`). Paths in manifest `args` resolve from the current working directory; run from the repo root or use absolute paths / `cwd`. Tool output larger than `max_tool_output_bytes` (default 64 KiB; `0` disables) is written in full to `<home>/artifacts/` and the model gets the head plus the artifact path.
 
 ## Hooks

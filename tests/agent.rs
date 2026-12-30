@@ -2,6 +2,7 @@ use std::fs;
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::path::PathBuf;
+use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -83,6 +84,151 @@ fn respond(stream: &mut std::net::TcpStream, sse: &str) {
     );
     let _ = stream.write_all(response.as_bytes());
     let _ = stream.flush();
+}
+
+fn node_available() -> bool {
+    Command::new("node")
+        .arg("--version")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|status| status.success())
+        .unwrap_or(false)
+}
+
+#[test]
+fn agent_runs_parallel_tool_calls_and_keeps_result_order() {
+    if !node_available() {
+        return;
+    }
+    let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind mock provider");
+    let port = listener.local_addr().unwrap().port();
+    let server = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().expect("accept first");
+        let first = read_request(&mut stream);
+        assert_eq!(first["model"], "test-model");
+        respond(
+            &mut stream,
+            concat!(
+                "data: {\"choices\":[{\"delta\":{\"tool_calls\":[",
+                "{\"index\":0,\"id\":\"call_a\",\"function\":{\"name\":\"sync_a\",\"arguments\":\"{}\"}},",
+                "{\"index\":1,\"id\":\"call_b\",\"function\":{\"name\":\"sync_b\",\"arguments\":\"{}\"}}",
+                "]}}]}\n\n",
+                "data: [DONE]\n\n"
+            ),
+        );
+        let (mut stream, _) = listener.accept().expect("accept second");
+        let second = read_request(&mut stream);
+        let messages = second["messages"].as_array().unwrap();
+        let roles: Vec<&str> = messages
+            .iter()
+            .filter_map(|message| message["role"].as_str())
+            .collect();
+        assert_eq!(roles, vec!["user", "assistant", "tool", "tool"]);
+        assert_eq!(messages[2]["tool_call_id"], "call_a");
+        assert_eq!(messages[2]["content"], "a-ok");
+        assert_eq!(messages[3]["tool_call_id"], "call_b");
+        assert_eq!(messages[3]["content"], "b-ok");
+        respond(
+            &mut stream,
+            concat!(
+                "data: {\"choices\":[{\"delta\":{\"content\":\"both done\"}}]}\n\n",
+                "data: [DONE]\n\n"
+            ),
+        );
+    });
+
+    let home = temp_dir();
+    let extensions = home.join("extensions");
+    let sync_dir = home.join("sync");
+    fs::create_dir_all(&extensions).unwrap();
+    fs::create_dir_all(&sync_dir).unwrap();
+    let script = home.join("sync-worker.js");
+    fs::write(
+        &script,
+        r#"
+const fs = require('node:fs');
+const path = require('node:path');
+const [dir, selfId, otherId, label] = process.argv.slice(2);
+fs.writeFileSync(path.join(dir, `${selfId}.started`), '1');
+const deadline = Date.now() + 3000;
+const timer = setInterval(() => {
+  if (fs.existsSync(path.join(dir, `${otherId}.started`))) {
+    clearInterval(timer);
+    process.stdout.write(label);
+  } else if (Date.now() > deadline) {
+    clearInterval(timer);
+    process.stderr.write(`${label} timed out waiting for ${otherId}`);
+    process.exit(1);
+  }
+}, 10);
+"#,
+    )
+    .unwrap();
+    for (name, self_id, other_id, label) in
+        [("sync_a", "a", "b", "a-ok"), ("sync_b", "b", "a", "b-ok")]
+    {
+        let manifest = json!({
+            "name": name,
+            "description": "barrier test tool",
+            "command": "node",
+            "args": [
+                script.to_string_lossy(),
+                sync_dir.to_string_lossy(),
+                self_id,
+                other_id,
+                label
+            ],
+            "parameters": { "type": "object", "properties": {} }
+        });
+        fs::write(
+            extensions.join(format!("{name}.tool.json")),
+            manifest.to_string(),
+        )
+        .unwrap();
+    }
+    let config = Config {
+        base_url: format!("http://127.0.0.1:{port}"),
+        model: String::from("test-model"),
+        api_key: String::from("test-key"),
+        extensions: vec![extensions.to_string_lossy().into_owned()],
+        ..Config::default()
+    };
+    let agent = Agent::new(config, home.clone()).expect("agent");
+    let mut sink = CollectSink::default();
+    let answer = agent
+        .run_turn("parallel", "run both", &mut sink)
+        .expect("run turn");
+    assert_eq!(answer, "both done");
+    let events: Vec<(&str, &str)> = sink
+        .events
+        .iter()
+        .map(|(kind, value)| (kind.as_str(), value.as_str()))
+        .collect();
+    assert_eq!(events[0], ("call", "sync_a"));
+    assert_eq!(events[1], ("call", "sync_b"));
+    assert!(
+        events
+            .iter()
+            .any(|(kind, value)| *kind == "result" && *value == "sync_a:a-ok"),
+        "{events:?}"
+    );
+    assert!(
+        events
+            .iter()
+            .any(|(kind, value)| *kind == "result" && *value == "sync_b:b-ok"),
+        "{events:?}"
+    );
+    let stored = SessionStore::new(&home)
+        .load("parallel")
+        .expect("load session");
+    assert_eq!(stored.len(), 5);
+    assert_eq!(stored[2].tool_call_id.as_deref(), Some("call_a"));
+    assert_eq!(stored[2].content.as_deref(), Some("a-ok"));
+    assert_eq!(stored[3].tool_call_id.as_deref(), Some("call_b"));
+    assert_eq!(stored[3].content.as_deref(), Some("b-ok"));
+    server.join().expect("mock server");
+    let _ = fs::remove_dir_all(&home);
 }
 
 #[test]

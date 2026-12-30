@@ -511,36 +511,75 @@ impl Agent {
                 );
                 return Ok(result.text);
             }
-            for (index, call) in result.tool_calls.iter().enumerate() {
-                let call_id = if call.id.is_empty() {
-                    format!("call_{index}")
-                } else {
-                    call.id.clone()
+            self.run_tool_batch(
+                session,
+                &result.tool_calls,
+                &config,
+                lazy,
+                &mut active,
+                sink,
+                &mut api_messages,
+            )?;
+        }
+        Err(format!(
+            "tool loop exceeded {max_rounds} rounds without a final answer"
+        ))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn run_tool_batch(
+        &self,
+        session: &str,
+        calls: &[StoredToolCall],
+        config: &Config,
+        lazy: bool,
+        active: &mut HashSet<String>,
+        sink: &mut dyn EventSink,
+        api_messages: &mut Vec<Value>,
+    ) -> Result<(), String> {
+        struct PreparedCall {
+            id: String,
+            name: String,
+            arguments: Result<Value, String>,
+        }
+
+        let mut prepared = Vec::with_capacity(calls.len());
+        for (index, call) in calls.iter().enumerate() {
+            let call_id = if call.id.is_empty() {
+                format!("call_{index}")
+            } else {
+                call.id.clone()
+            };
+            let arguments = match serde_json::from_str::<Value>(&call.arguments) {
+                Ok(value) => Ok(value),
+                Err(error) => Err(format!("tool error: invalid arguments JSON: {error}")),
+            };
+            let display_arguments = match &arguments {
+                Ok(value) => value.clone(),
+                Err(_) => json!({ "raw": call.arguments }),
+            };
+            sink.event(AgentEvent::ToolCall {
+                name: call.name.clone(),
+                arguments: display_arguments,
+            });
+            prepared.push(PreparedCall {
+                id: call_id,
+                name: call.name.clone(),
+                arguments,
+            });
+        }
+
+        let mut raw_results: Vec<Option<String>> = vec![None; prepared.len()];
+        // `tool_find` mutates the active tool set, so a batch containing it
+        // stays sequential to keep activation order deterministic.
+        let sequential = prepared.iter().any(|call| call.name == "tool_find");
+        if sequential {
+            for (index, call) in prepared.iter().enumerate() {
+                let Ok(arguments) = &call.arguments else {
+                    continue;
                 };
-                let arguments = match serde_json::from_str::<Value>(&call.arguments) {
-                    Ok(value) => value,
-                    Err(error) => {
-                        let text = format!("tool error: invalid arguments JSON: {error}");
-                        sink.event(AgentEvent::ToolCall {
-                            name: call.name.clone(),
-                            arguments: json!({ "raw": call.arguments }),
-                        });
-                        sink.event(AgentEvent::ToolResult {
-                            name: call.name.clone(),
-                            text: text.clone(),
-                        });
-                        let tool_message = StoredMessage::tool(&call_id, &call.name, text);
-                        self.store.append(session, &tool_message)?;
-                        api_messages.push(stored_to_api(&tool_message));
-                        continue;
-                    }
-                };
-                sink.event(AgentEvent::ToolCall {
-                    name: call.name.clone(),
-                    arguments: arguments.clone(),
-                });
                 let raw = if call.name == "tool_find" {
-                    let (result, matched) = self.find_tool_definitions(&arguments);
+                    let (result, matched) = self.find_tool_definitions(arguments);
                     active.extend(matched);
                     result.to_string()
                 } else if lazy && !active.contains(&call.name) {
@@ -549,34 +588,74 @@ impl Agent {
                         call.name
                     )
                 } else {
-                    self.execute_tool(session, &call.name, &arguments, &config)
+                    self.execute_tool(session, &call.name, arguments, config)
                 };
-                let filtered = hooks::after_tool(
-                    &config.hooks,
-                    &self.home,
-                    session,
-                    &call.name,
-                    &arguments,
-                    raw,
-                );
-                let text = offload_output(
-                    &self.home,
-                    &call.name,
-                    filtered,
-                    config.max_tool_output_bytes,
-                );
-                sink.event(AgentEvent::ToolResult {
-                    name: call.name.clone(),
-                    text: text.clone(),
-                });
-                let tool_message = StoredMessage::tool(&call_id, &call.name, text);
-                self.store.append(session, &tool_message)?;
-                api_messages.push(stored_to_api(&tool_message));
+                raw_results[index] = Some(raw);
             }
+        } else {
+            let mut runnable: Vec<(usize, &str, &Value)> = Vec::new();
+            for (index, call) in prepared.iter().enumerate() {
+                let Ok(arguments) = &call.arguments else {
+                    continue;
+                };
+                if lazy && !active.contains(&call.name) {
+                    raw_results[index] = Some(format!(
+                        "tool error: tool `{}` is not active; call tool_find first and use a returned name",
+                        call.name
+                    ));
+                } else {
+                    runnable.push((index, call.name.as_str(), arguments));
+                }
+            }
+            std::thread::scope(|scope| {
+                let mut handles = Vec::with_capacity(runnable.len());
+                for (index, name, arguments) in runnable {
+                    let handle =
+                        scope.spawn(move || self.execute_tool(session, name, arguments, config));
+                    handles.push((index, name, handle));
+                }
+                for (index, name, handle) in handles {
+                    let raw = match handle.join() {
+                        Ok(raw) => raw,
+                        Err(_) => format!("tool error: tool `{name}` panicked"),
+                    };
+                    raw_results[index] = Some(raw);
+                }
+            });
         }
-        Err(format!(
-            "tool loop exceeded {max_rounds} rounds without a final answer"
-        ))
+
+        for (index, call) in prepared.iter().enumerate() {
+            let text = match &call.arguments {
+                Err(error) => error.clone(),
+                Ok(arguments) => {
+                    let raw = raw_results[index]
+                        .take()
+                        .unwrap_or_else(|| format!("tool error: tool `{}` did not run", call.name));
+                    let filtered = hooks::after_tool(
+                        &config.hooks,
+                        &self.home,
+                        session,
+                        &call.name,
+                        arguments,
+                        raw,
+                    );
+                    offload_output(
+                        &self.home,
+                        &call.name,
+                        filtered,
+                        config.max_tool_output_bytes,
+                    )
+                }
+            };
+            sink.event(AgentEvent::ToolResult {
+                name: call.name.clone(),
+                text: text.clone(),
+            });
+            let tool_message = StoredMessage::tool(&call.id, &call.name, text);
+            self.store.append(session, &tool_message)?;
+            api_messages.push(stored_to_api(&tool_message));
+        }
+        Ok(())
     }
 
     fn execute_tool(

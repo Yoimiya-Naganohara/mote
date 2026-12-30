@@ -229,6 +229,39 @@ fn command_serve() -> Result<(), String> {
                 );
                 let _ = std::io::stdout().flush();
             }
+            "list_tools" => {
+                println!(
+                    "{}",
+                    json!({ "type": "tools", "id": id, "tools": agent.tool_names() })
+                );
+                let _ = std::io::stdout().flush();
+            }
+            "reload" => {
+                let response = match agent.reload_all() {
+                    Ok(tools) => json!({ "type": "reloaded", "id": id, "tools": tools }),
+                    Err(error) => json!({ "type": "error", "id": id, "message": error }),
+                };
+                println!("{response}");
+                let _ = std::io::stdout().flush();
+            }
+            "mount" => {
+                let dir = request.get("dir").and_then(Value::as_str).unwrap_or("");
+                let response = match agent.mount_extension_dir(dir) {
+                    Ok(tools) => json!({ "type": "reloaded", "id": id, "tools": tools }),
+                    Err(error) => json!({ "type": "error", "id": id, "message": error }),
+                };
+                println!("{response}");
+                let _ = std::io::stdout().flush();
+            }
+            "unmount" => {
+                let dir = request.get("dir").and_then(Value::as_str).unwrap_or("");
+                let response = match agent.unmount_extension_dir(dir) {
+                    Ok(tools) => json!({ "type": "reloaded", "id": id, "tools": tools }),
+                    Err(error) => json!({ "type": "error", "id": id, "message": error }),
+                };
+                println!("{response}");
+                let _ = std::io::stdout().flush();
+            }
             other => {
                 println!(
                     "{}",

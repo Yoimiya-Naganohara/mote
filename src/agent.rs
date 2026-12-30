@@ -1,6 +1,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
@@ -8,7 +9,7 @@ use serde_json::{Value, json};
 use crate::config::Config;
 use crate::hooks;
 use crate::job;
-use crate::manifest::ToolSet;
+use crate::manifest::{ToolManifest, ToolSet};
 use crate::mcp::{self, McpTool};
 use crate::provider::{Provider, stream_chat};
 use crate::store::{SessionStore, StoredMessage, ToolCall as StoredToolCall};
@@ -30,13 +31,19 @@ impl EventSink for NullSink {
     fn event(&mut self, _event: AgentEvent) {}
 }
 
+struct Catalog {
+    manifests: ToolSet,
+    mcp_tools: Vec<McpTool>,
+}
+
 pub struct Agent {
     config: Config,
     home: PathBuf,
     store: SessionStore,
-    manifests: ToolSet,
+    extension_dirs: Vec<PathBuf>,
+    extra_dirs: Mutex<Vec<PathBuf>>,
+    catalog: RwLock<Catalog>,
     mcp_servers: Vec<crate::config::McpServerConfig>,
-    mcp_tools: Vec<McpTool>,
 }
 
 impl Agent {
@@ -53,9 +60,13 @@ impl Agent {
             config,
             home,
             store,
-            manifests,
+            extension_dirs,
+            extra_dirs: Mutex::new(Vec::new()),
+            catalog: RwLock::new(Catalog {
+                manifests,
+                mcp_tools,
+            }),
             mcp_servers,
-            mcp_tools,
         })
     }
 
@@ -71,17 +82,130 @@ impl Agent {
         &self.store
     }
 
-    pub fn manifests(&self) -> &ToolSet {
-        &self.manifests
+    pub fn manifests(&self) -> ToolSet {
+        self.catalog
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .manifests
+            .clone()
     }
 
-    pub fn mcp_tools(&self) -> &[McpTool] {
-        &self.mcp_tools
+    pub fn mcp_tools(&self) -> Vec<McpTool> {
+        self.catalog
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .mcp_tools
+            .clone()
+    }
+
+    pub fn tool_names(&self) -> Vec<String> {
+        let catalog = self
+            .catalog
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut names: Vec<String> = catalog
+            .manifests
+            .tools
+            .iter()
+            .map(|tool| tool.name.clone())
+            .collect();
+        names.extend(
+            catalog
+                .mcp_tools
+                .iter()
+                .map(|tool| tool.registered_name.clone()),
+        );
+        names
+    }
+
+    fn all_extension_dirs(&self) -> Vec<PathBuf> {
+        let mut dirs = self.extension_dirs.clone();
+        dirs.extend(
+            self.extra_dirs
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .iter()
+                .cloned(),
+        );
+        dirs
+    }
+
+    /// Explicitly rescan extension manifests and replace the catalog. Invalid
+    /// manifests return an error and keep the previous catalog.
+    pub fn refresh_tools(&self) -> Result<Vec<String>, String> {
+        let manifests = ToolSet::load(&self.all_extension_dirs())?;
+        self.catalog
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .manifests = manifests;
+        Ok(self.tool_names())
+    }
+
+    /// Before each turn, pick up files added/removed in extension dirs. A bad
+    /// manifest only warns and keeps the last good catalog.
+    fn refresh_manifests_lenient(&self) {
+        if let Err(error) = self.refresh_tools() {
+            eprintln!("warning: extension refresh skipped: {error}");
+        }
+    }
+
+    /// Re-run MCP discovery for the configured servers.
+    pub fn reload_mcp(&self) -> Vec<String> {
+        let (tools, errors) = mcp::discover_tools(&self.mcp_servers);
+        for error in errors {
+            eprintln!("warning: {error}");
+        }
+        self.catalog
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .mcp_tools = tools;
+        self.tool_names()
+    }
+
+    /// Rescan manifests and re-discover MCP tools.
+    pub fn reload_all(&self) -> Result<Vec<String>, String> {
+        let manifests = ToolSet::load(&self.all_extension_dirs())?;
+        self.catalog
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .manifests = manifests;
+        Ok(self.reload_mcp())
+    }
+
+    /// Mount another manifest directory at runtime (persists only for this
+    /// process; add it to `extensions` in config for permanent use).
+    pub fn mount_extension_dir(&self, dir: impl Into<PathBuf>) -> Result<Vec<String>, String> {
+        let path = dir.into();
+        if !path.is_dir() {
+            return Err(format!("extension dir not found: {}", path.display()));
+        }
+        let mut extra = self
+            .extra_dirs
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if !extra.contains(&path) && !self.extension_dirs.contains(&path) {
+            extra.push(path);
+        }
+        drop(extra);
+        self.refresh_tools()
+    }
+
+    pub fn unmount_extension_dir(&self, dir: &str) -> Result<Vec<String>, String> {
+        let path = PathBuf::from(dir);
+        self.extra_dirs
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .retain(|item| item != &path);
+        self.refresh_tools()
     }
 
     fn tool_definitions(&self) -> Vec<Value> {
-        let mut definitions = self.manifests.definitions();
-        definitions.extend(self.mcp_tools.iter().map(McpTool::definition));
+        let catalog = self
+            .catalog
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut definitions = catalog.manifests.definitions();
+        definitions.extend(catalog.mcp_tools.iter().map(McpTool::definition));
         definitions.push(job::job_tool_definition());
         definitions
     }
@@ -92,6 +216,7 @@ impl Agent {
         input: &str,
         sink: &mut dyn EventSink,
     ) -> Result<String, String> {
+        self.refresh_manifests_lenient();
         let mut messages = self.store.load(session)?;
         let hook_input = hooks::before_turn(&self.config.hooks, &self.home, session, input);
         let user = StoredMessage::user(&hook_input.text);
@@ -209,22 +334,33 @@ impl Agent {
             return job::handle_tool(&self.home, session, arguments).to_string();
         }
         if name.starts_with("mcp__") {
-            if let Some(tool) = self
+            let tool = self
+                .catalog
+                .read()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .mcp_tools
                 .iter()
                 .find(|tool| tool.registered_name == name)
-            {
-                return match mcp::call_tool(&self.mcp_servers, tool, arguments) {
+                .cloned();
+            if let Some(tool) = tool {
+                return match mcp::call_tool(&self.mcp_servers, &tool, arguments) {
                     Ok(text) => text,
                     Err(error) => format!("tool error: {error}"),
                 };
             }
             return format!("tool error: unknown MCP tool `{name}`");
         }
-        let Some(manifest) = self.manifests.find(name) else {
+        let manifest: Option<ToolManifest> = self
+            .catalog
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .manifests
+            .find(name)
+            .cloned();
+        let Some(manifest) = manifest else {
             return format!("tool error: unknown tool `{name}`");
         };
-        match run_tool(manifest, arguments, self.config.tool_timeout_ms) {
+        match run_tool(&manifest, arguments, self.config.tool_timeout_ms) {
             Ok(text) => text,
             Err(error) => format!("tool error: {error}"),
         }
@@ -340,6 +476,46 @@ mod tests {
             .trim_end_matches(']');
         assert_eq!(fs::read_to_string(path).unwrap(), text);
         assert_eq!(offload_output(&home, "echo", text.clone(), 0), text);
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn manifests_are_dynamically_mounted_and_unmounted() {
+        let home = std::env::temp_dir().join(format!("tiny-agent-dynamic-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&home);
+        let extensions = home.join("extensions");
+        fs::create_dir_all(&extensions).unwrap();
+        let config = Config {
+            extensions: vec![extensions.to_string_lossy().into_owned()],
+            ..Config::default()
+        };
+        let agent = Agent::new(config, home.clone()).expect("agent");
+        assert!(agent.tool_names().is_empty());
+        let manifest = json!({
+            "name": "echo",
+            "command": "node",
+            "args": ["echo.js"]
+        });
+        fs::write(extensions.join("echo.tool.json"), manifest.to_string()).unwrap();
+        let names = agent.refresh_tools().expect("refresh");
+        assert_eq!(names, vec![String::from("echo")]);
+        let extra = home.join("extra");
+        fs::create_dir_all(&extra).unwrap();
+        fs::write(
+            extra.join("extra.tool.json"),
+            json!({ "name": "extra", "command": "node" }).to_string(),
+        )
+        .unwrap();
+        let names = agent.mount_extension_dir(&extra).expect("mount");
+        assert!(names.contains(&String::from("echo")));
+        assert!(names.contains(&String::from("extra")));
+        let names = agent
+            .unmount_extension_dir(&extra.to_string_lossy())
+            .expect("unmount");
+        assert_eq!(names, vec![String::from("echo")]);
+        fs::remove_file(extensions.join("echo.tool.json")).unwrap();
+        let names = agent.refresh_tools().expect("refresh after remove");
+        assert!(names.is_empty());
         let _ = fs::remove_dir_all(&home);
     }
 }

@@ -72,9 +72,20 @@ tiny-agent job '{"operation":"start","command":"echo hi"}'
 ```json
 {"type":"send","id":1,"session":"demo","text":"hello"}
 {"type":"list_sessions","id":2}
+{"type":"list_tools","id":3}
+{"type":"mount","id":4,"dir":"D:/my-tools"}
+{"type":"unmount","id":5,"dir":"D:/my-tools"}
+{"type":"reload","id":6}
 ```
 
-Events: `text_delta`, `tool_call`, `tool_result`, then `done` or `error`.
+Events: `text_delta`, `tool_call`, `tool_result`, then `done` or `error`; management requests reply with `tools`, `sessions`, `reloaded` or `error`.
+
+## Dynamic mounting
+
+- Extension manifest directories are rescanned at the start of every turn: dropping or removing a `*.tool.json` in a configured extension directory takes effect on the next turn with no restart, and an invalid manifest only warns while keeping the previous catalog.
+- Tool scripts are executed fresh per call, so editing the script takes effect on the next tool call.
+- `serve` can also mount/unmount extra directories at runtime (`mount`/`unmount`) and re-discover MCP tools (`reload`); `mount` directories are process-local until added to `extensions` in config.
+- CLI `chat`/`run` reload manifests per turn too; config/MCP server list changes still need a restart.
 
 ## Tool extensions
 

@@ -154,6 +154,38 @@ mod tests {
     }
 
     #[test]
+    fn failing_hooks_are_ignored_without_changing_input_or_result() {
+        let missing = format!("tiny-agent-missing-hook-{}", std::process::id());
+        let before = HookConfig {
+            event: String::from("before_turn"),
+            command: missing.clone(),
+            args: Vec::new(),
+            env: HashMap::new(),
+            timeout_ms: Some(1000),
+        };
+        let result = before_turn(&[before], Path::new("."), "s1", "hello");
+        assert_eq!(result.text, "hello");
+        assert!(result.contexts.is_empty());
+
+        let after = HookConfig {
+            event: String::from("after_tool"),
+            command: missing,
+            args: Vec::new(),
+            env: HashMap::new(),
+            timeout_ms: Some(1000),
+        };
+        let output = after_tool(
+            &[after],
+            Path::new("."),
+            "s1",
+            "echo",
+            &json!({}),
+            String::from("original"),
+        );
+        assert_eq!(output, "original");
+    }
+
+    #[test]
     fn after_tool_plain_output_replaces_result() {
         let hooks = vec![shell_hook("after_tool", "redacted")];
         let result = after_tool(

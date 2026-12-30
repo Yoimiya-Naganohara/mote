@@ -7,6 +7,8 @@ use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
 
+const SESSION_CACHE_LIMIT: usize = 128;
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ToolCall {
     pub id: String,
@@ -144,17 +146,24 @@ impl SessionStore {
                 .map_err(|error| format!("parse {} line {}: {error}", path.display(), index + 1))?;
             messages.push(message);
         }
-        self.cache
+        let mut cache = self
+            .cache
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .insert(
-                session.to_owned(),
-                CachedSession {
-                    len,
-                    modified,
-                    messages: messages.clone(),
-                },
-            );
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if cache.len() >= SESSION_CACHE_LIMIT
+            && !cache.contains_key(session)
+            && let Some(victim) = cache.keys().next().cloned()
+        {
+            cache.remove(&victim);
+        }
+        cache.insert(
+            session.to_owned(),
+            CachedSession {
+                len,
+                modified,
+                messages: messages.clone(),
+            },
+        );
         Ok(messages)
     }
 
@@ -267,6 +276,31 @@ mod tests {
         let messages = first.load("s1").unwrap();
         assert_eq!(messages.len(), 2);
         assert_eq!(messages[1].content.as_deref(), Some("two"));
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn session_cache_is_bounded_and_evicted_sessions_still_load() {
+        let home = std::env::temp_dir().join(format!(
+            "tiny-agent-store-cache-limit-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&home);
+        let store = SessionStore::new(&home);
+        for index in 0..(SESSION_CACHE_LIMIT + 5) {
+            let id = format!("s{index}");
+            store.append(&id, &StoredMessage::user("hi")).unwrap();
+            assert_eq!(store.load(&id).unwrap().len(), 1);
+        }
+        let cached = store
+            .cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .len();
+        assert!(cached <= SESSION_CACHE_LIMIT, "cache_len={cached}");
+        let messages = store.load("s0").unwrap();
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].content.as_deref(), Some("hi"));
         let _ = fs::remove_dir_all(&home);
     }
 

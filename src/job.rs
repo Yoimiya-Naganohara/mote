@@ -478,6 +478,49 @@ fn call_runner(dir: &Path, request: &Value) -> Result<Value, String> {
     }
 }
 
+fn wait_for_job(dir: &Path, session: &str, arguments: &Value) -> Value {
+    let Some(job_id) = arguments
+        .get("job_id")
+        .and_then(Value::as_str)
+        .filter(|text| !text.trim().is_empty())
+    else {
+        return json!({ "ok": false, "error": "job_id is required" });
+    };
+    let wait_ms = arguments
+        .get("timeout_ms")
+        .and_then(Value::as_u64)
+        .unwrap_or(30000);
+    let deadline = if wait_ms == 0 {
+        None
+    } else {
+        Some(Instant::now() + Duration::from_millis(wait_ms))
+    };
+    loop {
+        let request = json!({
+            "operation": "status",
+            "job_id": job_id,
+            "session": session,
+        });
+        let response = match call_runner(dir, &request) {
+            Ok(response) => response,
+            Err(error) => return json!({ "ok": false, "error": error }),
+        };
+        if response.get("ok").and_then(Value::as_bool) != Some(true)
+            || response["job"]["state"].as_str() != Some("running")
+        {
+            return response;
+        }
+        if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+            let mut response = response;
+            if let Some(object) = response.as_object_mut() {
+                object.insert(String::from("wait_timed_out"), Value::Bool(true));
+            }
+            return response;
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+}
+
 /// Tool handler for the built-in `job` tool. `home` locates the jobs dir.
 pub fn handle_tool(home: &Path, session: &str, arguments: &Value) -> Value {
     let operation = arguments
@@ -488,16 +531,19 @@ pub fn handle_tool(home: &Path, session: &str, arguments: &Value) -> Value {
         .to_owned();
     if !matches!(
         operation.as_str(),
-        "start" | "status" | "list" | "logs" | "cancel"
+        "start" | "status" | "list" | "logs" | "cancel" | "wait"
     ) {
-        return json!({ "ok": false, "error": "operation must be one of start, status, list, logs, cancel" });
+        return json!({ "ok": false, "error": "operation must be one of start, status, list, logs, cancel, wait" });
+    }
+    let dir = home.join("jobs");
+    if operation == "wait" {
+        return wait_for_job(&dir, session, arguments);
     }
     let mut request = arguments.clone();
     if let Some(object) = request.as_object_mut() {
         object.insert(String::from("operation"), Value::String(operation));
         object.insert(String::from("session"), Value::String(session.to_owned()));
     }
-    let dir = home.join("jobs");
     match call_runner(&dir, &request) {
         Ok(response) => response,
         Err(error) => json!({ "ok": false, "error": error }),
@@ -509,14 +555,14 @@ pub fn job_tool_definition() -> Value {
         "type": "function",
         "function": {
             "name": "job",
-            "description": "后台任务 长任务 异步任务 job background long-running task / Start and manage background shell jobs that keep running after the agent exits. Operations: start (command required; returns job_id and log_path), status (job_id), list (current session jobs; all=true for all sessions), logs (job_id, optional lines tail), cancel (job_id). Optional start params: cwd, timeout_ms (0 or omitted means no timeout), label, shell, env.",
+            "description": "后台任务 长任务 异步任务 job background long-running task / Start and manage background shell jobs that keep running after the agent exits. Operations: start (command required; returns job_id and log_path), status (job_id), wait (job_id; blocks until done or timeout_ms, default 30000, 0 waits until done), list (current session jobs; all=true for all sessions), logs (job_id, optional lines tail), cancel (job_id). Optional start params: cwd, timeout_ms (0 or omitted means no timeout), label, shell, env.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "operation": { "type": "string", "enum": ["start", "status", "list", "logs", "cancel"] },
+                    "operation": { "type": "string", "enum": ["start", "status", "wait", "list", "logs", "cancel"] },
                     "command": { "type": "string" },
                     "cwd": { "type": "string" },
-                    "timeout_ms": { "type": "integer", "minimum": 0 },
+                    "timeout_ms": { "type": "integer", "minimum": 0, "description": "For start: run timeout (0/omitted = unlimited). For wait: wait limit in ms (default 30000, 0 = wait until done)." },
                     "label": { "type": "string" },
                     "shell": { "type": "string" },
                     "env": { "type": "object" },

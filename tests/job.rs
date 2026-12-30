@@ -113,6 +113,13 @@ fn background_jobs_start_log_time_out_cancel_and_scope_sessions() {
     assert_eq!(started["ok"], true, "{started}");
     assert_eq!(started["job"]["session"], "s1");
     let hello_id = started["job"]["id"].as_str().expect("job id").to_owned();
+    let waited = call(
+        &home,
+        "s1",
+        json!({ "operation": "wait", "job_id": hello_id, "timeout_ms": 10000 }),
+    );
+    assert_eq!(waited["ok"], true, "{waited}");
+    assert_eq!(waited["job"]["state"], "succeeded", "{waited}");
     let finished = wait_for(&home, "s1", &hello_id, &["succeeded", "failed"]);
     assert_eq!(finished["state"], "succeeded", "{finished}");
     assert_eq!(finished["exit_code"], 0);
@@ -147,6 +154,14 @@ fn background_jobs_start_log_time_out_cancel_and_scope_sessions() {
     );
     assert_eq!(other["ok"], true, "{other}");
     let other_id = other["job"]["id"].as_str().expect("job id").to_owned();
+    let still_running = call(
+        &home,
+        "s2",
+        json!({ "operation": "wait", "job_id": other_id, "timeout_ms": 150 }),
+    );
+    assert_eq!(still_running["ok"], true, "{still_running}");
+    assert_eq!(still_running["job"]["state"], "running", "{still_running}");
+    assert_eq!(still_running["wait_timed_out"], true, "{still_running}");
 
     let s1_list = call(&home, "s1", json!({ "operation": "list" }));
     let s1_jobs = s1_list["jobs"].as_array().expect("jobs");

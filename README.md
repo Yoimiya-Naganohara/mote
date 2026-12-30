@@ -71,7 +71,7 @@ Instead of HTTP, configure `provider_process` (command + optional `args`, `env`,
 {"type":"done"}
 ```
 
-`arguments` may be a JSON object or a JSON string. `{"type":"error","message":"..."}` or a nonzero exit returns an error; transient spawn/exit failures retry per `max_retries`. See `examples/provider-echo.js`. When `provider_process` is set, HTTP `base_url`/`api_key` are ignored; streaming callbacks fire after the process exits in this simple v1 protocol.
+`arguments` may be a JSON object or a JSON string. `{"type":"error","message":"..."}` or a nonzero exit returns an error; transient spawn/exit failures retry per `max_retries` before any text is emitted. See `examples/provider-echo.js`. When `provider_process` is set, HTTP `base_url`/`api_key` are ignored; NDJSON stdout lines are parsed as they arrive so `text_delta` streams live, and the child process tree is killed on timeout or protocol errors.
 
 Provider retries transient failures (connection errors, timeouts, HTTP 429/5xx) with exponential backoff, only before any text was streamed. `max_context_messages` (default `0` = unlimited) trims the API view to recent messages without dropping an orphan tool result; stored sessions keep the full transcript.
 
@@ -105,7 +105,7 @@ Events: `text_delta`, `tool_call`, `tool_result`, then `done` or `error`; manage
 ## Dynamic mounting
 
 - Extension manifest directories are rescanned at the start of every turn: dropping or removing a `*.tool.json` in a configured extension directory takes effect on the next turn with no restart, and an invalid manifest only warns while keeping the previous catalog.
-- Tool scripts are executed fresh per call, so editing the script takes effect on the next tool call.
+- Tool scripts are executed fresh per call, so editing the script takes effect on the next tool call. Persistent workers are keyed by manifest path plus manifest/script file metadata, so rewriting the manifest or worker script replaces the worker on the next call.
 - `serve` can also mount/unmount extra directories at runtime (`mount`/`unmount`) and reload config/MCP tools (`reload`); `mount` directories are process-local until added to `extensions` in config.
 - CLI `chat`/`run` watch `config.json` mtime per turn and hot-reload model/provider/headers/hooks/lazy_tools/extensions/mcp_servers when it changes; invalid config warns and keeps the previous state. Provider-process/HTTP configs take effect next turn; `provider_process` scripts are spawned per turn so editing the script also takes effect next turn.
 
@@ -133,11 +133,12 @@ Contract:
 - stdout: result text (UTF-8)
 - exit code `0` = success; nonzero stderr/stdout becomes a tool error
 - optional `env`, `inherit_env`, `cwd`, `dangerous`
+- optional `persistent: true`: keep one long-lived worker process and exchange NDJSON lines — request `{"arguments": {...}}`, response `{"result": "..."}` or `{"error": "..."}`; the worker exits on stdin EOF. Calls reuse the same process (serialized per worker), normal tool errors are not retried, transport failures reconnect once, and `timeout_ms: 0` waits without a timeout. Example: `echo-worker.tool.json` + `echo-worker.js`.
 - secret-looking environment variables are stripped unless listed in `inherit_env`
 - tool names `job` and `tool_find` are reserved
 - `timeout_ms` defaults to config `tool_timeout_ms` (30 s)
 
-Examples in `examples/`: `echo.tool.json` + `echo.js` (basic contract), `memory.tool.json` + `memory.js` (a small JSON-file long-term memory extension, no core changes), and `devtools/` (`read_file`, `write_file`, `sh` backed by `devtools.js`). Paths in manifest `args` resolve from the current working directory; run from the repo root or use absolute paths / `cwd`. Tool output larger than `max_tool_output_bytes` (default 64 KiB; `0` disables) is written in full to `<home>/artifacts/` and the model gets the head plus the artifact path.
+Examples in `examples/`: `echo.tool.json` + `echo.js` (basic contract), `echo-worker.tool.json` + `echo-worker.js` (persistent worker contract), `memory.tool.json` + `memory.js` (a small JSON-file long-term memory extension, no core changes), and `devtools/` (`read_file`, `write_file`, `sh` backed by `devtools.js`). Paths in manifest `args` resolve from the current working directory; run from the repo root or use absolute paths / `cwd`. Tool output larger than `max_tool_output_bytes` (default 64 KiB; `0` disables) is written in full to `<home>/artifacts/` and the model gets the head plus the artifact path.
 
 ## Hooks
 
@@ -172,4 +173,4 @@ cargo fmt -- --check
 
 ## Scope / next steps
 
-This is v0.1: core loop, sessions, manifest tools, MCP, hooks, artifact offload, background jobs, CLI and serve protocol. Deliberately absent: UI, built-in memory/RAG (the `examples/memory.*` extension shows the intended path), workflow graphs, permissions/sandbox, provider-specific auth beyond OpenAI-compatible bearer, MCP connection pooling. Add those as separate extensions/clients rather than in the core.
+This is v0.1: core loop, sessions, manifest tools (including persistent workers), MCP, hooks, artifact offload, background jobs, CLI and serve protocol. Deliberately absent: UI, built-in memory/RAG (the `examples/memory.*` extension shows the intended path), workflow graphs, permissions/sandbox, provider-specific auth beyond OpenAI-compatible bearer. Add those as separate extensions/clients rather than in the core.

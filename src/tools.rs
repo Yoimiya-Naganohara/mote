@@ -58,7 +58,7 @@ pub struct ProcessOutput {
     pub stderr: String,
 }
 
-fn kill_tree(child: &mut std::process::Child) {
+pub(crate) fn kill_tree(child: &mut std::process::Child) {
     let pid = child.id();
     #[cfg(windows)]
     {

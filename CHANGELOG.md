@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.10 — 2026-12-31
+
+### Security
+- `scripts/install.js` adds optional `--sbom-dir DIR` / `MOTE_SBOM_DIR` to download `mote-v<version>-sbom.cdx.json`; with `--verify-attestation` or `MOTE_VERIFY_ATTESTATION=1` both the archive and SBOM are verified via `gh attestation verify` before extraction/installation, with mock tests for success and SBOM verification failure.
+
 ## 0.3.9 — 2026-12-31
 
 ### Security

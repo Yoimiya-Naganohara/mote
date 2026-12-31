@@ -18,14 +18,15 @@ function usage() {
       '  --version TAG       Release tag (default: latest GitHub release)',
       '  --dir DIR           Install directory (default: <home>/bin)',
       '  --force             Overwrite an existing installed binary',
-      '  --verify-attestation Verify the archive with `gh attestation verify` before installing',
+      '  --verify-attestation Verify the archive (and SBOM when requested) with `gh attestation verify`',
+      '  --sbom-dir DIR      Also download the release SBOM into DIR',
       '  --repo OWNER/REPO   GitHub repository (default: Yoimiya-Naganohara/mote)',
       '  --api-base URL      GitHub API base (default: https://api.github.com)',
       '  --download-base URL GitHub download base (default: https://github.com)',
       '  --help              Show this help',
       '',
-      'Env: MOTE_VERSION, MOTE_INSTALL_DIR, MOTE_REPO, MOTE_API_BASE, MOTE_DOWNLOAD_BASE,',
-      '     MOTE_VERIFY_ATTESTATION (1/true), MOTE_GH_BIN (override gh executable)',
+      'Env: MOTE_VERSION, MOTE_INSTALL_DIR, MOTE_SBOM_DIR, MOTE_REPO, MOTE_API_BASE,',
+      '     MOTE_DOWNLOAD_BASE, MOTE_VERIFY_ATTESTATION (1/true), MOTE_GH_BIN (override gh)',
     ].join('\n'),
   );
   process.exit(2);
@@ -35,6 +36,7 @@ function parseArgs(argv) {
   const options = {
     version: process.env.MOTE_VERSION || null,
     dir: process.env.MOTE_INSTALL_DIR || null,
+    sbomDir: process.env.MOTE_SBOM_DIR || null,
     force: false,
     verifyAttestation: /^(1|true|yes)$/i.test((process.env.MOTE_VERIFY_ATTESTATION || '').trim()),
     repo: process.env.MOTE_REPO || 'Yoimiya-Naganohara/mote',
@@ -46,12 +48,13 @@ function parseArgs(argv) {
     if (arg === '--force') options.force = true;
     else if (arg === '--verify-attestation') options.verifyAttestation = true;
     else if (arg === '--help' || arg === '-h') usage();
-    else if (arg === '--version' || arg === '--dir' || arg === '--repo' || arg === '--api-base' || arg === '--download-base') {
+    else if (arg === '--version' || arg === '--dir' || arg === '--sbom-dir' || arg === '--repo' || arg === '--api-base' || arg === '--download-base') {
       index += 1;
       if (index >= argv.length) usage();
       const value = argv[index];
       if (arg === '--version') options.version = value;
       else if (arg === '--dir') options.dir = value;
+      else if (arg === '--sbom-dir') options.sbomDir = value;
       else if (arg === '--repo') options.repo = value;
       else if (arg === '--api-base') options.apiBase = value;
       else if (arg === '--download-base') options.downloadBase = value;
@@ -140,6 +143,11 @@ async function resolveAsset(options, target, assetName) {
     throw new Error(`release ${tag} has no asset ${assetName}`);
   }
   return { tag: normalizeTag(tag), url: asset.browser_download_url };
+}
+
+function siblingAssetUrl(assetUrl, name) {
+  const index = assetUrl.lastIndexOf('/');
+  return `${index >= 0 ? assetUrl.slice(0, index + 1) : ''}${name}`;
 }
 
 function verifyChecksum(data, checksumText, assetName) {
@@ -255,15 +263,26 @@ async function main() {
   const archive = await fetchBuffer(asset.url, assetName);
   const checksum = await fetchBuffer(`${asset.url}.sha256`, `${assetName}.sha256`);
   verifyChecksum(archive, checksum.toString('utf8'), assetName);
+  const version = asset.tag.replace(/^v/, '');
+  const sbomName = `mote-v${version}-sbom.cdx.json`;
+  const sbomDest = options.sbomDir
+    ? path.join(path.resolve(options.sbomDir), sbomName)
+    : null;
+  const sbom = sbomDest
+    ? await fetchBuffer(siblingAssetUrl(asset.url, sbomName), sbomName)
+    : null;
 
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mote-install-'));
   try {
     const archivePath = path.join(tempDir, assetName);
+    const sbomPath = sbom ? path.join(tempDir, sbomName) : null;
     const extractDir = path.join(tempDir, 'extract');
     fs.mkdirSync(extractDir);
     fs.writeFileSync(archivePath, archive);
+    if (sbomPath) fs.writeFileSync(sbomPath, sbom);
     if (options.verifyAttestation) {
       verifyAttestation(archivePath, options.repo, assetName);
+      if (sbomPath) verifyAttestation(sbomPath, options.repo, sbomName);
     }
     extractArchive(archivePath, target.extension, extractDir);
     const binary = findBinary(extractDir, target.binary);
@@ -278,7 +297,16 @@ async function main() {
       fs.rmSync(destination, { force: true });
     }
     fs.renameSync(stage, destination);
-    console.log(JSON.stringify({ ok: true, version: asset.tag, path: destination }));
+    if (sbomDest && sbomPath) {
+      fs.mkdirSync(path.dirname(sbomDest), { recursive: true });
+      const sbomStage = `${sbomDest}.tmp-${process.pid}`;
+      fs.copyFileSync(sbomPath, sbomStage);
+      if (fs.existsSync(sbomDest)) fs.rmSync(sbomDest, { force: true });
+      fs.renameSync(sbomStage, sbomDest);
+    }
+    const result = { ok: true, version: asset.tag, path: destination };
+    if (sbomDest) result.sbom = sbomDest;
+    console.log(JSON.stringify(result));
   } finally {
     fs.rmSync(tempDir, { recursive: true, force: true });
   }

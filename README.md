@@ -119,7 +119,7 @@ mote job '{"operation":"start","command":"echo hi"}'
 
 `hello` (or `ping`) returns protocol metadata:
 ```json
-{"type":"hello","id":1,"protocol":1,"version":"0.3.9","capabilities":["send","hello","cancel","list_sessions","list_tools","inspect","rename","delete","export","mount","unmount","reload"]}
+{"type":"hello","id":1,"protocol":1,"version":"0.3.10","capabilities":["send","hello","cancel","list_sessions","list_tools","inspect","rename","delete","export","mount","unmount","reload"]}
 ```
 
 For `send`, events are `text_delta`, `tool_call`, `tool_progress`, `tool_result`, then `done` or `error`, each carrying the request `id` and `session`. `cancel` matches an in-flight or queued send by `target` (the send request's `id`) and/or `session`; it replies with `{"type":"cancelled","id":...,"count":N}` and the aborted send ends with an `error` whose `message` is `"cancelled"` and `cancelled: true`. Cancellation is cooperative: provider streams check between chunks, process/persistent/MCP tools terminate, and a transcript interrupted mid-tool still records cancelled tool results so the next turn stays valid.
@@ -284,20 +284,21 @@ MOTE_TARGET=x86_64-apple-darwin bash scripts/package.sh
 Pushing a `v*` tag runs the Release workflow: it builds and packages Linux x64, Windows x64 and macOS arm64/x64, attests build provenance for each archive/checksum, verifies every SHA-256 checksum, generates a CycloneDX 1.5 SBOM (`mote-v<version>-sbom.cdx.json`) from `cargo metadata` and includes it in `SHA256SUMS`, writes and attests the combined `SHA256SUMS` asset and attests the SBOM, smoke-tests all four downloaded archives (layout/files, Linux executable `--version`, Windows PE and macOS Mach-O headers; Windows `package.ps1` also extracts and runs `mote.exe --version`, and macOS packaging extracts/runs the host-architecture `mote --version` before upload), and publishes the archives, SBOM and checksums as GitHub Release assets. Verify downloaded assets with `sha256sum -c SHA256SUMS` and/or:
 
 ```sh
-gh attestation verify mote-v0.3.9-x86_64-unknown-linux-gnu.tar.gz -R Yoimiya-Naganohara/mote
-gh attestation verify mote-v0.3.9-sbom.cdx.json -R Yoimiya-Naganohara/mote
+gh attestation verify mote-v0.3.10-x86_64-unknown-linux-gnu.tar.gz -R Yoimiya-Naganohara/mote
+gh attestation verify mote-v0.3.10-sbom.cdx.json -R Yoimiya-Naganohara/mote
 ```
 
 Install a published release binary into `<home>/bin` (`~/.mote/bin`), verifying the release SHA-256 automatically:
 
 ```sh
 node scripts/install.js                                       # latest GitHub release
-node scripts/install.js --version v0.3.9                      # specific tag
-node scripts/install.js --version v0.3.9 --verify-attestation # also require gh attestation verify
+node scripts/install.js --version v0.3.10                     # specific tag
+node scripts/install.js --version v0.3.10 --verify-attestation # require gh attestation verify
+node scripts/install.js --sbom-dir ./sbom --verify-attestation # also download + verify SBOM
 node scripts/install.js --dir ./bin --force                   # custom directory / overwrite
 ```
 
-`--verify-attestation` (or `MOTE_VERIFY_ATTESTATION=1`) requires the GitHub `gh` CLI and verifies the downloaded archive against the repository and `.github/workflows/release.yml` signer workflow before extraction; `MOTE_GH_BIN` can override the `gh` executable path.
+`--verify-attestation` (or `MOTE_VERIFY_ATTESTATION=1`) requires the GitHub `gh` CLI and verifies the downloaded archive against the repository and `.github/workflows/release.yml` signer workflow before extraction; when `--sbom-dir DIR` (or `MOTE_SBOM_DIR`) is set, the release SBOM is downloaded to `DIR` and also verified before extraction/installation, and the JSON result includes `sbom`. `MOTE_GH_BIN` can override the `gh` executable path.
 
 Supported targets: Windows x64 (`.zip`), Linux x64 (`.tar.gz`), macOS arm64/x64 (`.tar.gz`). `--repo`, `--api-base` and `--download-base` (or env `MOTE_REPO`, `MOTE_API_BASE`, `MOTE_DOWNLOAD_BASE`) override GitHub endpoints.
 

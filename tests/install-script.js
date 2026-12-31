@@ -92,6 +92,12 @@ async function main() {
   const archiveBytes = fs.readFileSync(archive);
   const goodHash = crypto.createHash('sha256').update(archiveBytes).digest('hex');
   const goodChecksum = `${goodHash}  ${assetName}\n`;
+  const sbomName = 'mote-v9.9.9-sbom.cdx.json';
+  const sbomContent = `${JSON.stringify({
+    bomFormat: 'CycloneDX',
+    specVersion: '1.5',
+    version: 1,
+  })}\n`;
   let corruptChecksum = false;
   let base = '';
   const server = http.createServer((req, res) => {
@@ -104,6 +110,10 @@ async function main() {
             name: assetName,
             browser_download_url: `${base}/test/repo/releases/download/v9.9.9/${assetName}`,
           },
+          {
+            name: sbomName,
+            browser_download_url: `${base}/test/repo/releases/download/v9.9.9/${sbomName}`,
+          },
         ],
       });
       res.writeHead(200, { 'content-type': 'application/json' });
@@ -113,6 +123,11 @@ async function main() {
     if (url === `/test/repo/releases/download/v9.9.9/${assetName}`) {
       res.writeHead(200, { 'content-type': 'application/octet-stream' });
       res.end(archiveBytes);
+      return;
+    }
+    if (url === `/test/repo/releases/download/v9.9.9/${sbomName}`) {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(sbomContent);
       return;
     }
     if (url === `/test/repo/releases/download/v9.9.9/${assetName}.sha256`) {
@@ -136,7 +151,8 @@ async function main() {
       'if (process.env.FAKE_GH_LOG) {',
       "  fs.appendFileSync(process.env.FAKE_GH_LOG, JSON.stringify(process.argv.slice(2)) + '\\n');",
       '}',
-      "if (process.env.FAKE_GH_FAIL === '1') {",
+      "const failMatch = process.env.FAKE_GH_FAIL_MATCH || '';",
+      "if (process.env.FAKE_GH_FAIL === '1' || (failMatch && process.argv.slice(2).some((value) => value.includes(failMatch)))) {",
       "  console.error('fake gh verification failed');",
       '  process.exit(1);',
       '}',
@@ -232,6 +248,87 @@ async function main() {
     assert(
       fs.existsSync(path.join(attestedDir, target.binary)),
       'attested install missing binary',
+    );
+
+    const sbomDir = path.join(home, 'sbom1');
+    const sbomLog = path.join(home, 'gh-sbom.log');
+    const sbomBinDir = path.join(home, 'bin5');
+    const withSbom = await runInstaller(
+      [
+        '--version',
+        'v9.9.9',
+        '--repo',
+        'test/repo',
+        '--download-base',
+        base,
+        '--dir',
+        sbomBinDir,
+        '--sbom-dir',
+        sbomDir,
+        '--verify-attestation',
+      ],
+      { ...baseEnv, MOTE_GH_BIN: fakeGh, FAKE_GH_LOG: sbomLog },
+    );
+    assert(withSbom.code === 0, `SBOM install failed: ${withSbom.stderr}`);
+    const sbomInfo = JSON.parse(withSbom.stdout.trim());
+    const sbomDest = path.join(sbomDir, sbomName);
+    assert(sbomInfo.sbom === sbomDest, `bad SBOM path: ${sbomInfo.sbom}`);
+    assert(fs.readFileSync(sbomDest, 'utf8') === sbomContent, 'SBOM content mismatch');
+    const sbomCalls = fs
+      .readFileSync(sbomLog, 'utf8')
+      .trim()
+      .split(/\r?\n/)
+      .map((line) => JSON.parse(line));
+    assert(sbomCalls.length === 2, `expected two gh calls, got ${sbomCalls.length}`);
+    assert(
+      sbomCalls[0][2].endsWith(assetName) && sbomCalls[1][2].endsWith(sbomName),
+      `unexpected SBOM gh verify order: ${JSON.stringify(sbomCalls)}`,
+    );
+    assertJson(
+      sbomCalls[1].slice(3),
+      [
+        '--repo',
+        'test/repo',
+        '--signer-workflow',
+        'test/repo/.github/workflows/release.yml',
+      ],
+      'SBOM gh attestation flags',
+    );
+
+    const failedSbomDir = path.join(home, 'sbom2');
+    const failedSbomBinDir = path.join(home, 'bin6');
+    const failedSbom = await runInstaller(
+      [
+        '--version',
+        'v9.9.9',
+        '--repo',
+        'test/repo',
+        '--download-base',
+        base,
+        '--dir',
+        failedSbomBinDir,
+        '--sbom-dir',
+        failedSbomDir,
+        '--verify-attestation',
+      ],
+      {
+        ...baseEnv,
+        MOTE_GH_BIN: fakeGh,
+        FAKE_GH_FAIL_MATCH: '.cdx.json',
+      },
+    );
+    assert(failedSbom.code !== 0, 'failed SBOM attestation should abort install');
+    assert(
+      failedSbom.stderr.includes('attestation verification failed'),
+      `bad SBOM attestation error: ${failedSbom.stderr}`,
+    );
+    assert(
+      !fs.existsSync(path.join(failedSbomBinDir, target.binary)),
+      'failed SBOM attestation left a binary',
+    );
+    assert(
+      !fs.existsSync(path.join(failedSbomDir, sbomName)),
+      'failed SBOM attestation left an SBOM',
     );
 
     const failedAttestDir = path.join(home, 'bin4');

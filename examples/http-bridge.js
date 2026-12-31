@@ -5,6 +5,7 @@
 // POST /inspect, /send, /cancel, /sessions/rename, /sessions/delete, /sessions/export
 // Local example only; add authentication/reverse-proxy controls before exposing remotely.
 
+const crypto = require('node:crypto');
 const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -20,8 +21,29 @@ const exe =
     process.platform === 'win32' ? 'mote.exe' : 'mote',
   );
 const port = Number(process.argv[2] || process.env.MOTE_BRIDGE_PORT || 8787);
-const token = process.env.MOTE_BRIDGE_TOKEN || '';
+const host = process.env.MOTE_BRIDGE_HOST || '127.0.0.1';
+function loadToken() {
+  if (process.env.MOTE_BRIDGE_TOKEN) return process.env.MOTE_BRIDGE_TOKEN;
+  const file = process.env.MOTE_BRIDGE_TOKEN_FILE;
+  if (!file) return '';
+  try {
+    return fs.readFileSync(file, 'utf8').trim();
+  } catch (error) {
+    console.error(`mote http bridge: cannot read MOTE_BRIDGE_TOKEN_FILE: ${error.message}`);
+    process.exit(1);
+  }
+}
+const token = loadToken();
 const heartbeatMs = Number(process.env.MOTE_BRIDGE_HEARTBEAT_MS || 15000);
+const maxBodyBytes = (() => {
+  const raw = process.env.MOTE_BRIDGE_MAX_BODY_BYTES;
+  if (raw === undefined || raw === '') return 4 * 1024 * 1024;
+  const value = Number(raw);
+  return Number.isFinite(value) && value >= 0 ? Math.trunc(value) : 4 * 1024 * 1024;
+})();
+if (!token && !['127.0.0.1', 'localhost', '::1'].includes(host)) {
+  console.warn('mote http bridge: warning: listening on a non-loopback host without a bearer token');
+}
 
 if (!fs.existsSync(exe)) {
   console.error(`mote binary not found: ${exe}\nrun: cargo build --release`);
@@ -96,16 +118,25 @@ function requestOnce(payload) {
 
 function readJsonBody(req) {
   return new Promise((resolve, reject) => {
-    let body = '';
-    req.setEncoding('utf8');
+    const chunks = [];
+    let size = 0;
+    let failed = false;
     req.on('data', (chunk) => {
-      body += chunk;
-      if (body.length > 4 * 1024 * 1024) {
-        reject(new Error('request body too large'));
-        req.destroy();
+      if (failed) return;
+      size += chunk.length;
+      if (maxBodyBytes > 0 && size > maxBodyBytes) {
+        failed = true;
+        const error = new Error('request body too large');
+        error.statusCode = 413;
+        reject(error);
+        req.resume();
+        return;
       }
+      chunks.push(chunk);
     });
     req.on('end', () => {
+      if (failed) return;
+      const body = Buffer.concat(chunks).toString('utf8');
       if (!body.trim()) {
         resolve({});
         return;
@@ -116,13 +147,19 @@ function readJsonBody(req) {
         reject(new Error(`invalid JSON body: ${error.message}`));
       }
     });
-    req.on('error', reject);
+    req.on('error', (error) => {
+      if (!failed) reject(error);
+    });
   });
 }
 
 function authorized(req) {
   if (!token) return true;
-  return (req.headers.authorization || '') === `Bearer ${token}`;
+  const provided = Buffer.from(req.headers.authorization || '');
+  const expected = Buffer.from(`Bearer ${token}`);
+  return (
+    provided.length === expected.length && crypto.timingSafeEqual(provided, expected)
+  );
 }
 
 function sendJson(res, status, value) {
@@ -130,6 +167,8 @@ function sendJson(res, status, value) {
   res.writeHead(status, {
     'content-type': 'application/json; charset=utf-8',
     'content-length': Buffer.byteLength(body),
+    'cache-control': 'no-store',
+    'x-content-type-options': 'nosniff',
   });
   res.end(body);
 }
@@ -271,15 +310,19 @@ const server = http.createServer(async (req, res) => {
     }
     sendJson(res, 404, { error: 'not found' });
   } catch (error) {
-    if (!res.headersSent) sendJson(res, 400, { error: error.message });
+    const status =
+      Number.isInteger(error.statusCode) && error.statusCode >= 400
+        ? error.statusCode
+        : 400;
+    if (!res.headersSent) sendJson(res, status, { error: error.message });
     else res.end();
   }
 });
 
-server.listen(port, '127.0.0.1', () => {
+server.listen(port, host, () => {
   const address = server.address();
   const boundPort = address && typeof address === 'object' ? address.port : port;
-  console.log(`mote http bridge listening on http://127.0.0.1:${boundPort}`);
+  console.log(`mote http bridge listening on http://${host}:${boundPort}`);
 });
 
 function shutdown() {

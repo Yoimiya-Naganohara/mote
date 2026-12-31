@@ -162,7 +162,7 @@ node scripts/generate-protocol-types.js --check
 - `POST /sessions/export` with `{session}`
 - `POST /send` with `{session, text}` → `text/event-stream` forwarding `tool_call`, `tool_progress`, `tool_result`, `text_delta`, `done` / `error`
 
-Environment: `MOTE_BRIDGE_TOKEN` (optional bearer token required for all endpoints except `/health`), `MOTE_BRIDGE_HEARTBEAT_MS` (SSE keep-alive comment interval, default `15000`, `0` disables), `MOTE_BIN` (override binary path). Client disconnects cancel the corresponding turn; this is a local example, so add authentication/TLS at a reverse proxy before exposing it beyond localhost.
+Environment: `MOTE_BRIDGE_TOKEN` (optional bearer token required for all endpoints except `/health`; compared timing-safely, or read from `MOTE_BRIDGE_TOKEN_FILE`), `MOTE_BRIDGE_HOST` (bind host, default `127.0.0.1`; warns if non-loopback without a token), `MOTE_BRIDGE_HEARTBEAT_MS` (SSE keep-alive comment interval, default `15000`, `0` disables), `MOTE_BRIDGE_MAX_BODY_BYTES` (request body limit, default 4 MiB; `0` disables, oversized requests get `413`), `MOTE_BIN` (override binary path). JSON responses include `cache-control: no-store` and `x-content-type-options: nosniff`. Client disconnects cancel the corresponding turn; this is a local example, so add TLS at a reverse proxy before exposing it beyond localhost.
 
 ## Dynamic mounting
 

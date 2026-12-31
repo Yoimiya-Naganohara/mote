@@ -12,6 +12,7 @@
 - MCP servers now receive the same sanitized environment as tools/hooks (`env` + allowed non-secret inherited vars, optional `inherit_env` allowlist).
 - On Unix, job runner metadata/records/logs are written `0600` and job directories `0700`.
 - HTTP bridge example supports port `0` (ephemeral port) and prints the actual bound URL; integration test avoids port preallocation races.
+- HTTP bridge hardening: timing-safe bearer token comparison, `MOTE_BRIDGE_TOKEN_FILE`, configurable `MOTE_BRIDGE_HOST` / `MOTE_BRIDGE_MAX_BODY_BYTES` (413 on overflow), `no-store`/`nosniff` response headers, and a non-loopback warning when running without a token.
 
 ## 0.2.0 — 2026-12-31
 

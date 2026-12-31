@@ -40,6 +40,8 @@ fs.writeFileSync(
     provider_process: { command: 'node', args: [provider] },
   }),
 );
+const tokenFile = path.join(home, 'bridge-token.txt');
+fs.writeFileSync(tokenFile, `${token}\n`);
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -72,8 +74,10 @@ async function main() {
       ...process.env,
       MOTE_HOME: home,
       MOTE_BIN: motebin,
-      MOTE_BRIDGE_TOKEN: token,
+      MOTE_BRIDGE_TOKEN: '',
+      MOTE_BRIDGE_TOKEN_FILE: tokenFile,
       MOTE_BRIDGE_HEARTBEAT_MS: '100',
+      MOTE_BRIDGE_MAX_BODY_BYTES: '256',
     },
     stdio: ['ignore', 'pipe', 'inherit'],
   });
@@ -99,8 +103,21 @@ async function main() {
     const denied = await fetch(`${base}/tools`);
     if (denied.status !== 401) throw new Error(`expected 401, got ${denied.status}`);
 
+    const wrongToken = await fetch(`${base}/tools`, {
+      headers: { authorization: 'Bearer wrong' },
+    });
+    if (wrongToken.status !== 401) {
+      throw new Error(`expected 401 for wrong token, got ${wrongToken.status}`);
+    }
+
     const toolsResponse = await fetch(`${base}/tools`, { headers: auth });
     if (toolsResponse.status !== 200) throw new Error(`tools status ${toolsResponse.status}`);
+    if (toolsResponse.headers.get('x-content-type-options') !== 'nosniff') {
+      throw new Error('missing nosniff header');
+    }
+    if (toolsResponse.headers.get('cache-control') !== 'no-store') {
+      throw new Error('missing no-store cache header');
+    }
 
     const sendResponse = await fetch(`${base}/send`, {
       method: 'POST',
@@ -154,6 +171,15 @@ async function main() {
     reader.releaseLock();
     if (!cancelStream.includes('"cancelled":true')) {
       throw new Error(`cancel event missing: ${cancelStream}`);
+    }
+
+    const tooLarge = await fetch(`${base}/cancel`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', ...auth },
+      body: JSON.stringify({ session: 'bridge', padding: 'x'.repeat(400) }),
+    });
+    if (tooLarge.status !== 413) {
+      throw new Error(`expected 413 for oversized body, got ${tooLarge.status}`);
     }
 
     const renamedResponse = await fetch(`${base}/sessions/rename`, {

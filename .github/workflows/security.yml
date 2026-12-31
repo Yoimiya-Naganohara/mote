@@ -44,7 +44,7 @@ jobs:
           tool: cargo-deny@0.22.3
           checksum: true
           fallback: none
-      - run: cargo deny check --locked licenses sources
+      - run: cargo deny --locked check licenses sources
 
   policy:
     timeout-minutes: 10

@@ -280,7 +280,7 @@ Dependency supply-chain checks (also run by CI):
 cargo install cargo-audit --version 0.23.0 --locked
 cargo install cargo-deny --version 0.22.3 --locked
 cargo audit
-cargo deny check licenses sources   # policy in deny.toml
+cargo deny --locked check licenses sources   # policy in deny.toml
 ```
 
 CI and Security workflows pin `cargo-audit` v0.23.0, `cargo-deny` v0.22.3, `cargo-llvm-cov` v0.9.4, and `shellcheck` v0.12.0 through `taiki-e/install-action` with explicit `checksum: true` and `fallback: none`; `tests/workflow-pins.js` rejects unpinned tools or fallback-enabled installs.
@@ -291,7 +291,7 @@ Jobs that run repository Node scripts pin Node.js `26.15.1` through SHA-pinned `
 
 Workflows declare deny-all top-level `permissions: {}`, every job declares explicit least-privilege permissions (read-only by default; write scopes limited to release attestation/publish and CodeQL analysis), and every `actions/checkout` sets `persist-credentials: false`; `tests/workflow-pins.js` enforces the exact permission map, safe trigger allowlist (`push`, `pull_request`, `schedule`, `workflow_dispatch`) and checkout credential hardening.
 
-A scheduled `Security` workflow (`.github/workflows/security.yml`, Mondays 06:00 UTC and manual `workflow_dispatch`) runs `cargo audit`, `cargo deny check licenses sources`, `node tests/workflow-pins.js`, and pinned gitleaks full-history secret scanning with pinned actions and explicit permissions/timeouts.
+A scheduled `Security` workflow (`.github/workflows/security.yml`, Mondays 06:00 UTC and manual `workflow_dispatch`) runs `cargo audit`, `cargo deny --locked check licenses sources`, `node tests/workflow-pins.js`, and pinned gitleaks full-history secret scanning with pinned actions and explicit permissions/timeouts.
 
 CI and Security also include a `secret-scan` job using gitleaks v8.30.1 installed by checksum-verified `scripts/install-gitleaks.sh` (`fetch-depth: 0`, redacted output, `--exit-code 1`); workflow policy tests enforce the pin, command, full-history checkout and least-privilege permissions.
 

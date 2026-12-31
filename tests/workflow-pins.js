@@ -628,7 +628,7 @@ for (const required of [
   'node scripts/verify-reproducible.js',
   'cargo build --release --locked',
   'cargo llvm-cov --locked --summary-only --fail-under-lines 50',
-  'cargo deny check --locked licenses sources',
+  'cargo deny --locked check licenses sources',
   'tool: shellcheck',
   'bash scripts/install-actionlint.sh',
   'run: actionlint',
@@ -762,7 +762,7 @@ if (!/^\s+workflow_dispatch:\s*$/m.test(security)) {
 }
 for (const required of [
   'cargo audit',
-  'cargo deny check --locked licenses sources',
+  'cargo deny --locked check licenses sources',
   'node tests/workflow-pins.js',
   'bash scripts/install-gitleaks.sh',
   'gitleaks git --redact --no-banner --exit-code 1 .',

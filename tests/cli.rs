@@ -3,8 +3,10 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 
@@ -106,6 +108,85 @@ fn echo_manifest(extensions: &Path) {
 fn write_line(stdin: &mut impl Write, line: &str) {
     writeln!(stdin, "{line}").expect("write request");
     stdin.flush().expect("flush");
+}
+
+#[derive(Default)]
+struct ProviderStats {
+    active: AtomicUsize,
+    max_active: AtomicUsize,
+}
+
+fn start_tracking_provider(
+    replies: usize,
+    delay_ms: u64,
+) -> (u16, Arc<ProviderStats>, thread::JoinHandle<()>) {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind tracking provider");
+    let port = listener.local_addr().unwrap().port();
+    let stats = Arc::new(ProviderStats::default());
+    let server_stats = stats.clone();
+    let handle = thread::spawn(move || {
+        let mut handlers = Vec::new();
+        for _ in 0..replies {
+            let (mut stream, _) = listener.accept().expect("accept provider");
+            let stats = server_stats.clone();
+            handlers.push(thread::spawn(move || {
+                let _ = read_request(&mut stream);
+                let active = stats.active.fetch_add(1, Ordering::SeqCst) + 1;
+                stats.max_active.fetch_max(active, Ordering::SeqCst);
+                thread::sleep(Duration::from_millis(delay_ms));
+                stats.active.fetch_sub(1, Ordering::SeqCst);
+                let body = "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\ndata: [DONE]\n\n";
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n{body}"
+                );
+                let _ = stream.write_all(response.as_bytes());
+                let _ = stream.flush();
+            }));
+        }
+        for handler in handlers {
+            handler.join().expect("provider handler");
+        }
+    });
+    (port, stats, handle)
+}
+
+fn spawn_serve(
+    home: &Path,
+) -> (
+    std::process::Child,
+    std::process::ChildStdin,
+    BufReader<std::process::ChildStdout>,
+) {
+    let exe = env!("CARGO_BIN_EXE_tiny-agent");
+    let mut child = Command::new(exe)
+        .arg("serve")
+        .env("TINY_AGENT_HOME", home)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn serve");
+    let stdin = child.stdin.take().unwrap();
+    let stdout = child.stdout.take().unwrap();
+    (child, stdin, BufReader::new(stdout))
+}
+
+fn read_terminal_events(
+    reader: &mut BufReader<std::process::ChildStdout>,
+    count: usize,
+) -> Vec<Value> {
+    let mut line = String::new();
+    let mut terminal = Vec::new();
+    while terminal.len() < count {
+        line.clear();
+        let read = reader.read_line(&mut line).expect("read serve reply");
+        assert!(read > 0, "serve closed stdout early");
+        let event: Value = serde_json::from_str(&line).expect("serve reply JSON");
+        if matches!(event["type"].as_str(), Some("done" | "error")) {
+            terminal.push(event);
+        }
+    }
+    terminal
 }
 
 #[test]
@@ -211,6 +292,23 @@ fn serve_handles_send_mount_unmount_and_list_sessions() {
             .unwrap()
             .iter()
             .any(|name| name == "extra")
+    );
+
+    write_line(
+        &mut stdin,
+        &json!({ "type": "hello", "id": 70 }).to_string(),
+    );
+    let hello = read_reply(&mut reader);
+    assert_eq!(hello["type"], "hello");
+    assert_eq!(hello["id"], 70);
+    assert_eq!(hello["protocol"], 1);
+    assert!(
+        hello["capabilities"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item == "send"),
+        "{hello}"
     );
 
     write_line(&mut stdin, "not json");
@@ -322,5 +420,81 @@ fn serve_handles_send_mount_unmount_and_list_sessions() {
     drop(stdin);
     let status = child.wait().expect("wait serve");
     assert!(status.success());
+    let _ = fs::remove_dir_all(&home);
+}
+
+#[test]
+fn serve_runs_different_sessions_concurrently() {
+    let home = temp_dir("serve-concurrent");
+    let extensions = home.join("extensions");
+    fs::create_dir_all(&extensions).unwrap();
+    let (port, stats, server) = start_tracking_provider(2, 500);
+    write_config(&home, port, &extensions);
+    let (mut child, mut stdin, mut reader) = spawn_serve(&home);
+
+    write_line(
+        &mut stdin,
+        &json!({ "type": "send", "id": 1, "session": "a", "text": "first" }).to_string(),
+    );
+    write_line(
+        &mut stdin,
+        &json!({ "type": "send", "id": 2, "session": "b", "text": "second" }).to_string(),
+    );
+    let results = read_terminal_events(&mut reader, 2);
+    assert!(
+        results
+            .iter()
+            .all(|event| event["type"] == "done" && event["text"] == "ok"),
+        "{results:?}"
+    );
+    assert_eq!(
+        stats.max_active.load(Ordering::SeqCst),
+        2,
+        "different sessions should run their provider requests concurrently"
+    );
+
+    drop(stdin);
+    let status = child.wait().expect("wait serve");
+    assert!(status.success());
+    server.join().expect("provider server");
+    let _ = fs::remove_dir_all(&home);
+}
+
+#[test]
+fn serve_serializes_same_session_turns_in_order() {
+    let home = temp_dir("serve-serial");
+    let extensions = home.join("extensions");
+    fs::create_dir_all(&extensions).unwrap();
+    let (port, stats, server) = start_tracking_provider(2, 200);
+    write_config(&home, port, &extensions);
+    let (mut child, mut stdin, mut reader) = spawn_serve(&home);
+
+    write_line(
+        &mut stdin,
+        &json!({ "type": "send", "id": 10, "session": "same", "text": "first" }).to_string(),
+    );
+    write_line(
+        &mut stdin,
+        &json!({ "type": "send", "id": 11, "session": "same", "text": "second" }).to_string(),
+    );
+    let results = read_terminal_events(&mut reader, 2);
+    let ids: Vec<&Value> = results.iter().map(|event| &event["id"]).collect();
+    assert_eq!(ids, vec![&json!(10), &json!(11)], "{results:?}");
+    assert!(
+        results
+            .iter()
+            .all(|event| event["type"] == "done" && event["text"] == "ok"),
+        "{results:?}"
+    );
+    assert_eq!(
+        stats.max_active.load(Ordering::SeqCst),
+        1,
+        "same-session turns must not overlap"
+    );
+
+    drop(stdin);
+    let status = child.wait().expect("wait serve");
+    assert!(status.success());
+    server.join().expect("provider server");
     let _ = fs::remove_dir_all(&home);
 }

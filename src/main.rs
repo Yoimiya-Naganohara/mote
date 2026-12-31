@@ -1,5 +1,8 @@
+use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, Write};
 use std::process::ExitCode;
+use std::sync::{Arc, Mutex};
+use std::thread;
 
 use serde_json::{Value, json};
 
@@ -7,6 +10,18 @@ use tiny_agent::agent::{Agent, AgentEvent, EventSink};
 use tiny_agent::config::Config;
 use tiny_agent::manifest::ToolSet;
 use tiny_agent::store::SessionStore;
+
+const PROTOCOL_VERSION: u32 = 1;
+const SERVE_CAPABILITIES: &[&str] = &[
+    "send",
+    "hello",
+    "list_sessions",
+    "list_tools",
+    "inspect",
+    "mount",
+    "unmount",
+    "reload",
+];
 
 struct PrintSink {
     show_tools: bool,
@@ -122,6 +137,7 @@ fn command_inspect(args: &[String]) -> Result<(), String> {
 struct ServeSink {
     session: String,
     id: Option<Value>,
+    out: Arc<Mutex<std::io::Stdout>>,
 }
 
 impl EventSink for ServeSink {
@@ -151,8 +167,107 @@ impl EventSink for ServeSink {
                 "text": text,
             }),
         };
-        println!("{value}");
-        let _ = std::io::stdout().flush();
+        write_json(&self.out, &value);
+    }
+}
+
+fn write_json(out: &Mutex<std::io::Stdout>, value: &Value) {
+    let mut stdout = out.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _ = writeln!(stdout, "{value}");
+    let _ = stdout.flush();
+}
+
+struct SendJob {
+    id: Option<Value>,
+    session: String,
+    text: String,
+}
+
+struct SessionQueue {
+    active: bool,
+    jobs: VecDeque<SendJob>,
+}
+
+struct ServeState {
+    out: Arc<Mutex<std::io::Stdout>>,
+    queues: Mutex<HashMap<String, SessionQueue>>,
+}
+
+fn enqueue_send(
+    state: &Arc<ServeState>,
+    agent: &Arc<Agent>,
+    job: SendJob,
+) -> Option<thread::JoinHandle<()>> {
+    let session = job.session.clone();
+    let start_worker = {
+        let mut queues = state
+            .queues
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let queue = queues
+            .entry(session.clone())
+            .or_insert_with(|| SessionQueue {
+                active: false,
+                jobs: VecDeque::new(),
+            });
+        queue.jobs.push_back(job);
+        if queue.active {
+            false
+        } else {
+            queue.active = true;
+            true
+        }
+    };
+    if !start_worker {
+        return None;
+    }
+    let state = state.clone();
+    let agent = agent.clone();
+    Some(thread::spawn(move || {
+        run_session_queue(state, agent, session);
+    }))
+}
+
+fn run_session_queue(state: Arc<ServeState>, agent: Arc<Agent>, session: String) {
+    loop {
+        let job = {
+            let mut queues = state
+                .queues
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let Some(queue) = queues.get_mut(&session) else {
+                return;
+            };
+            if let Some(job) = queue.jobs.pop_front() {
+                Some(job)
+            } else {
+                queues.remove(&session);
+                None
+            }
+        };
+        let Some(job) = job else {
+            return;
+        };
+        let mut sink = ServeSink {
+            session: job.session.clone(),
+            id: job.id.clone(),
+            out: state.out.clone(),
+        };
+        let response = match agent.run_turn(&job.session, &job.text, &mut sink) {
+            Ok(answer) => json!({
+                "type": "done",
+                "id": job.id,
+                "session": job.session,
+                "text": answer,
+            }),
+            Err(error) => json!({
+                "type": "error",
+                "id": job.id,
+                "session": job.session,
+                "message": error,
+            }),
+        };
+        write_json(&state.out, &response);
     }
 }
 
@@ -261,8 +376,14 @@ fn command_chat(args: &[String]) -> Result<(), String> {
 }
 
 fn command_serve() -> Result<(), String> {
-    let agent = load_agent()?;
+    let agent = Arc::new(load_agent()?);
+    let out = Arc::new(Mutex::new(std::io::stdout()));
+    let state = Arc::new(ServeState {
+        out: out.clone(),
+        queues: Mutex::new(HashMap::new()),
+    });
     let stdin = std::io::stdin();
+    let mut workers: Vec<thread::JoinHandle<()>> = Vec::new();
     for line in stdin.lock().lines() {
         let line = line.map_err(|error| format!("read stdin: {error}"))?;
         if line.trim().is_empty() {
@@ -271,11 +392,10 @@ fn command_serve() -> Result<(), String> {
         let request: Value = match serde_json::from_str(&line) {
             Ok(value) => value,
             Err(error) => {
-                println!(
-                    "{}",
-                    json!({ "type": "error", "message": format!("invalid request JSON: {error}") })
+                write_json(
+                    &out,
+                    &json!({ "type": "error", "message": format!("invalid request JSON: {error}") }),
                 );
-                let _ = std::io::stdout().flush();
                 continue;
             }
         };
@@ -296,47 +416,41 @@ fn command_serve() -> Result<(), String> {
                     .unwrap_or("default")
                     .to_owned();
                 if text.trim().is_empty() {
-                    println!(
-                        "{}",
-                        json!({ "type": "error", "id": id, "session": session, "message": "text is required" })
+                    write_json(
+                        &out,
+                        &json!({ "type": "error", "id": id, "session": session, "message": "text is required" }),
                     );
-                    let _ = std::io::stdout().flush();
                     continue;
                 }
-                let mut sink = ServeSink {
-                    session: session.clone(),
-                    id: id.clone(),
+                let job = SendJob {
+                    id,
+                    session,
+                    text: text.to_owned(),
                 };
-                match agent.run_turn(&session, text, &mut sink) {
-                    Ok(answer) => {
-                        println!(
-                            "{}",
-                            json!({ "type": "done", "id": id, "session": session, "text": answer })
-                        );
-                    }
-                    Err(error) => {
-                        println!(
-                            "{}",
-                            json!({ "type": "error", "id": id, "session": session, "message": error })
-                        );
-                    }
+                if let Some(worker) = enqueue_send(&state, &agent, job) {
+                    workers.push(worker);
                 }
-                let _ = std::io::stdout().flush();
+            }
+            "hello" | "ping" => {
+                let response = json!({
+                    "type": "hello",
+                    "id": id,
+                    "protocol": PROTOCOL_VERSION,
+                    "version": env!("CARGO_PKG_VERSION"),
+                    "capabilities": SERVE_CAPABILITIES,
+                });
+                write_json(&out, &response);
             }
             "list_sessions" => {
                 let response = match agent.store().list() {
                     Ok(sessions) => json!({ "type": "sessions", "id": id, "sessions": sessions }),
                     Err(error) => json!({ "type": "error", "id": id, "message": error }),
                 };
-                println!("{response}");
-                let _ = std::io::stdout().flush();
+                write_json(&out, &response);
             }
             "list_tools" => {
-                println!(
-                    "{}",
-                    json!({ "type": "tools", "id": id, "tools": agent.tool_names() })
-                );
-                let _ = std::io::stdout().flush();
+                let response = json!({ "type": "tools", "id": id, "tools": agent.tool_names() });
+                write_json(&out, &response);
             }
             "inspect" => {
                 let session = request
@@ -350,16 +464,14 @@ fn command_serve() -> Result<(), String> {
                         json!({ "type": "error", "id": id, "session": session, "message": error })
                     }
                 };
-                println!("{response}");
-                let _ = std::io::stdout().flush();
+                write_json(&out, &response);
             }
             "reload" => {
                 let response = match agent.reload_all() {
                     Ok(tools) => json!({ "type": "reloaded", "id": id, "tools": tools }),
                     Err(error) => json!({ "type": "error", "id": id, "message": error }),
                 };
-                println!("{response}");
-                let _ = std::io::stdout().flush();
+                write_json(&out, &response);
             }
             "mount" => {
                 let dir = request.get("dir").and_then(Value::as_str).unwrap_or("");
@@ -367,8 +479,7 @@ fn command_serve() -> Result<(), String> {
                     Ok(tools) => json!({ "type": "reloaded", "id": id, "tools": tools }),
                     Err(error) => json!({ "type": "error", "id": id, "message": error }),
                 };
-                println!("{response}");
-                let _ = std::io::stdout().flush();
+                write_json(&out, &response);
             }
             "unmount" => {
                 let dir = request.get("dir").and_then(Value::as_str).unwrap_or("");
@@ -376,17 +487,20 @@ fn command_serve() -> Result<(), String> {
                     Ok(tools) => json!({ "type": "reloaded", "id": id, "tools": tools }),
                     Err(error) => json!({ "type": "error", "id": id, "message": error }),
                 };
-                println!("{response}");
-                let _ = std::io::stdout().flush();
+                write_json(&out, &response);
             }
             other => {
-                println!(
-                    "{}",
-                    json!({ "type": "error", "id": id, "message": format!("unknown request type `{other}`") })
-                );
-                let _ = std::io::stdout().flush();
+                let response = json!({
+                    "type": "error",
+                    "id": id,
+                    "message": format!("unknown request type `{other}`"),
+                });
+                write_json(&out, &response);
             }
         }
+    }
+    for worker in workers {
+        let _ = worker.join();
     }
     Ok(())
 }

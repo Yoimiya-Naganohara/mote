@@ -89,18 +89,25 @@ tiny-agent job '{"operation":"start","command":"echo hi"}'
 ```
 
 `run`/`chat` stream answer text to stdout; tool activity goes to stderr.
-`serve` reads one JSON request per line and writes JSON events:
+`serve` is tiny-agent's own JSONL protocol (not OpenAI/MCP): it reads one JSON request per line from stdin and writes one JSON object per line to stdout. Multiple sessions may send concurrently; turns for the same session run strictly in arrival order, while turns for different sessions run in parallel. Management requests are handled without waiting for running turns.
 
 ```json
-{"type":"send","id":1,"session":"demo","text":"hello"}
-{"type":"list_sessions","id":2}
-{"type":"list_tools","id":3}
-{"type":"mount","id":4,"dir":"D:/my-tools"}
-{"type":"unmount","id":5,"dir":"D:/my-tools"}
-{"type":"reload","id":6}
+{"type":"hello","id":1}
+{"type":"send","id":2,"session":"demo","text":"hello"}
+{"type":"list_sessions","id":3}
+{"type":"list_tools","id":4}
+{"type":"inspect","id":5,"session":"demo"}
+{"type":"mount","id":6,"dir":"D:/my-tools"}
+{"type":"unmount","id":7,"dir":"D:/my-tools"}
+{"type":"reload","id":8}
 ```
 
-Events: `text_delta`, `tool_call`, `tool_result`, then `done` or `error`; management requests reply with `tools`, `sessions`, `reloaded` or `error`.
+`hello` (or `ping`) returns protocol metadata:
+```json
+{"type":"hello","id":1,"protocol":1,"version":"0.1.0","capabilities":["send","hello","list_sessions","list_tools","inspect","mount","unmount","reload"]}
+```
+
+For `send`, events are `text_delta`, `tool_call`, `tool_result`, then `done` or `error`, each carrying the request `id` and `session`. Management requests reply with `tools`, `sessions`, `context`, `reloaded` or `error`. Protocol version is currently `1`.
 
 ## Dynamic mounting
 
@@ -135,7 +142,7 @@ Contract:
 - optional `env`, `inherit_env`, `cwd`, `dangerous`
 - optional `persistent: true`: keep one long-lived worker process and exchange NDJSON lines — request `{"arguments": {...}}`, response `{"result": "..."}` or `{"error": "..."}`; the worker exits on stdin EOF. Calls reuse the same process (serialized per worker), normal tool errors are not retried, transport failures reconnect once, and `timeout_ms: 0` waits without a timeout. Example: `echo-worker.tool.json` + `echo-worker.js`.
 - secret-looking environment variables are stripped unless listed in `inherit_env`
-- tool names `job` and `tool_find` are reserved
+- tool names `job`, `tool_find` and the `mcp__` prefix are reserved
 - `timeout_ms` defaults to config `tool_timeout_ms` (30 s)
 
 When one assistant turn emits multiple tool calls, independent calls run concurrently and their results are stored and emitted in the original call order. Batches containing `tool_find` stay sequential so lazy tool activation remains deterministic.

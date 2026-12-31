@@ -6,6 +6,7 @@
   "oneOf": [
     { "$ref": "#/$defs/hello_request" },
     { "$ref": "#/$defs/send_request" },
+    { "$ref": "#/$defs/cancel_request" },
     { "$ref": "#/$defs/list_sessions_request" },
     { "$ref": "#/$defs/list_tools_request" },
     { "$ref": "#/$defs/inspect_request" },
@@ -13,6 +14,7 @@
     { "$ref": "#/$defs/unmount_request" },
     { "$ref": "#/$defs/reload_request" },
     { "$ref": "#/$defs/hello_response" },
+    { "$ref": "#/$defs/cancelled_response" },
     { "$ref": "#/$defs/text_delta_event" },
     { "$ref": "#/$defs/tool_call_event" },
     { "$ref": "#/$defs/tool_progress_event" },
@@ -41,6 +43,16 @@
         "id": {},
         "session": { "type": "string" },
         "text": { "type": "string", "minLength": 1 }
+      }
+    },
+    "cancel_request": {
+      "type": "object",
+      "required": ["type"],
+      "properties": {
+        "type": { "const": "cancel" },
+        "id": {},
+        "target": {},
+        "session": { "type": "string" }
       }
     },
     "list_sessions_request": {
@@ -104,6 +116,17 @@
         "protocol": { "const": 1 },
         "version": { "type": "string" },
         "capabilities": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "cancelled_response": {
+      "type": "object",
+      "required": ["type", "count"],
+      "properties": {
+        "type": { "const": "cancelled" },
+        "id": {},
+        "target": {},
+        "session": { "type": "string" },
+        "count": { "type": "integer", "minimum": 0 }
       }
     },
     "text_delta_event": {
@@ -206,7 +229,8 @@
         "type": { "const": "error" },
         "id": {},
         "session": { "type": "string" },
-        "message": { "type": "string" }
+        "message": { "type": "string" },
+        "cancelled": { "type": "boolean" }
       }
     }
   }

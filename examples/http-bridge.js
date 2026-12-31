@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Minimal local HTTP/SSE bridge in front of `mote serve`.
 // Usage: node examples/http-bridge.js [port]
-// Endpoints: GET /health, GET /tools, GET /sessions, POST /inspect, POST /send
+// Endpoints: GET /health, GET /tools, GET /sessions, POST /inspect, POST /send, POST /cancel
 // Local example only; add authentication/reverse-proxy controls before exposing remotely.
 
 const http = require('node:http');
@@ -141,6 +141,19 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'GET' && url.pathname === '/sessions') {
       const response = await requestOnce({ type: 'list_sessions' });
       sendJson(res, 200, { sessions: response.sessions || [] });
+      return;
+    }
+    if (req.method === 'POST' && url.pathname === '/cancel') {
+      const body = await readJsonBody(req);
+      const payload = { type: 'cancel' };
+      if (body.target !== undefined && body.target !== null) payload.target = body.target;
+      if (typeof body.session === 'string') payload.session = body.session;
+      if (payload.target === undefined && payload.session === undefined) {
+        sendJson(res, 400, { error: 'target or session is required' });
+        return;
+      }
+      const response = await requestOnce(payload);
+      sendJson(res, 200, response);
       return;
     }
     if (req.method === 'POST' && url.pathname === '/inspect') {

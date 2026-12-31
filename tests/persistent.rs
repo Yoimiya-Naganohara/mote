@@ -1,10 +1,12 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use mote::manifest::parse_manifest;
-use mote::tools::{run_tool, run_tool_with_progress};
+use mote::tools::{run_tool, run_tool_cancellable, run_tool_with_progress};
 use serde_json::json;
 
 fn node_available() -> bool {
@@ -119,6 +121,43 @@ fn persistent_tool_reloads_changed_script() {
     assert!(second.starts_with("version-two-longer:pid="), "{second}");
     let (_, second_pid) = parse_worker_result(&second);
     assert_ne!(first_pid, second_pid);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn persistent_tool_cancellation_evicts_worker() {
+    if !node_available() {
+        return;
+    }
+    let dir = temp_dir("cancel");
+    let script = dir.join("worker.js");
+    let manifest_path = dir.join("worker.tool.json");
+    fs::write(
+        &script,
+        "const readline = require('node:readline');\n\
+         const rl = readline.createInterface({ input: process.stdin });\n\
+         rl.on('line', () => {\n\
+           setTimeout(() => process.stdout.write(JSON.stringify({ result: 'late' }) + '\\n'), 10000);\n\
+         });\n",
+    )
+    .expect("write worker script");
+    let manifest = manifest_for("slow_worker", &script, &manifest_path, &[]);
+    let cancel = Arc::new(AtomicBool::new(false));
+    let flag = cancel.clone();
+    let handle = std::thread::spawn(move || {
+        run_tool_cancellable(&manifest, &json!({}), 30000, &mut |_| {}, &|| {
+            flag.load(Ordering::SeqCst)
+        })
+    });
+    std::thread::sleep(Duration::from_millis(200));
+    cancel.store(true, Ordering::SeqCst);
+    let started = Instant::now();
+    let error = handle
+        .join()
+        .expect("cancel thread")
+        .expect_err("call should be cancelled");
+    assert_eq!(error, "cancelled");
+    assert!(started.elapsed() < Duration::from_secs(5));
     let _ = fs::remove_dir_all(&dir);
 }
 

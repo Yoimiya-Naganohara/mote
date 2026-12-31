@@ -7,6 +7,7 @@ use std::thread;
 use serde_json::{Value, json};
 
 use mote::agent::{Agent, AgentEvent, EventSink};
+use mote::cancel::{CANCELLED, CancelToken};
 use mote::config::Config;
 use mote::manifest::ToolSet;
 use mote::store::SessionStore;
@@ -15,6 +16,7 @@ const PROTOCOL_VERSION: u32 = 1;
 const SERVE_CAPABILITIES: &[&str] = &[
     "send",
     "hello",
+    "cancel",
     "list_sessions",
     "list_tools",
     "inspect",
@@ -194,6 +196,7 @@ struct SendJob {
     id: Option<Value>,
     session: String,
     text: String,
+    cancel: CancelToken,
 }
 
 struct SessionQueue {
@@ -201,9 +204,53 @@ struct SessionQueue {
     jobs: VecDeque<SendJob>,
 }
 
+struct ActiveSend {
+    session: String,
+    cancel: CancelToken,
+}
+
 struct ServeState {
     out: Arc<Mutex<std::io::Stdout>>,
     queues: Mutex<HashMap<String, SessionQueue>>,
+    active: Mutex<HashMap<String, ActiveSend>>,
+}
+
+fn request_key(id: &Option<Value>) -> String {
+    serde_json::to_string(&id.clone().unwrap_or(Value::Null)).unwrap_or_default()
+}
+
+fn cancel_sends(state: &ServeState, target: Option<&Value>, session: Option<&str>) -> usize {
+    let target_key = target.map(|value| serde_json::to_string(value).unwrap_or_default());
+    let mut cancelled = 0;
+    let queues = state
+        .queues
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    for queue in queues.values() {
+        for job in &queue.jobs {
+            let target_matches = target_key
+                .as_deref()
+                .is_some_and(|key| request_key(&job.id) == key);
+            let session_matches = session.is_some_and(|value| job.session == value);
+            if target_matches || session_matches {
+                job.cancel.cancel();
+                cancelled += 1;
+            }
+        }
+    }
+    let active = state
+        .active
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    for (key, entry) in active.iter() {
+        let target_matches = target_key.as_deref().is_some_and(|value| key == value);
+        let session_matches = session.is_some_and(|value| entry.session == value);
+        if target_matches || session_matches {
+            entry.cancel.cancel();
+            cancelled += 1;
+        }
+    }
+    cancelled
 }
 
 fn enqueue_send(
@@ -252,6 +299,17 @@ fn run_session_queue(state: Arc<ServeState>, agent: Arc<Agent>, session: String)
                 return;
             };
             if let Some(job) = queue.jobs.pop_front() {
+                let mut active = state
+                    .active
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                active.insert(
+                    request_key(&job.id),
+                    ActiveSend {
+                        session: job.session.clone(),
+                        cancel: job.cancel.clone(),
+                    },
+                );
                 Some(job)
             } else {
                 queues.remove(&session);
@@ -261,14 +319,20 @@ fn run_session_queue(state: Arc<ServeState>, agent: Arc<Agent>, session: String)
         let Some(job) = job else {
             return;
         };
+        let key = request_key(&job.id);
         let mut sink = ServeSink {
             session: job.session.clone(),
             id: job.id.clone(),
             out: state.out.clone(),
         };
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            agent.run_turn(&job.session, &job.text, &mut sink)
+            agent.run_turn_cancellable(&job.session, &job.text, &mut sink, &job.cancel)
         }));
+        state
+            .active
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(&key);
         let response = match result {
             Ok(Ok(answer)) => json!({
                 "type": "done",
@@ -276,12 +340,24 @@ fn run_session_queue(state: Arc<ServeState>, agent: Arc<Agent>, session: String)
                 "session": job.session,
                 "text": answer,
             }),
-            Ok(Err(error)) => json!({
-                "type": "error",
-                "id": job.id,
-                "session": job.session,
-                "message": error,
-            }),
+            Ok(Err(error)) => {
+                if error == CANCELLED {
+                    json!({
+                        "type": "error",
+                        "id": job.id,
+                        "session": job.session,
+                        "message": error,
+                        "cancelled": true,
+                    })
+                } else {
+                    json!({
+                        "type": "error",
+                        "id": job.id,
+                        "session": job.session,
+                        "message": error,
+                    })
+                }
+            }
             Err(_) => json!({
                 "type": "error",
                 "id": job.id,
@@ -403,6 +479,7 @@ fn command_serve() -> Result<(), String> {
     let state = Arc::new(ServeState {
         out: out.clone(),
         queues: Mutex::new(HashMap::new()),
+        active: Mutex::new(HashMap::new()),
     });
     let stdin = std::io::stdin();
     let mut workers: Vec<thread::JoinHandle<()>> = Vec::new();
@@ -448,10 +525,32 @@ fn command_serve() -> Result<(), String> {
                     id,
                     session,
                     text: text.to_owned(),
+                    cancel: CancelToken::new(),
                 };
                 if let Some(worker) = enqueue_send(&state, &agent, job) {
                     workers.push(worker);
                 }
+            }
+            "cancel" => {
+                let target = request.get("target");
+                let session = request.get("session").and_then(Value::as_str);
+                let response = if target.is_none() && session.is_none() {
+                    json!({
+                        "type": "error",
+                        "id": id,
+                        "message": "cancel requires target or session",
+                    })
+                } else {
+                    let count = cancel_sends(&state, target, session);
+                    json!({
+                        "type": "cancelled",
+                        "id": id,
+                        "target": target.cloned(),
+                        "session": session,
+                        "count": count,
+                    })
+                };
+                write_json(&out, &response);
             }
             "hello" | "ping" => {
                 let response = json!({

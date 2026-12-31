@@ -4,8 +4,8 @@ mod http;
 mod parse;
 mod process;
 
-pub use http::{Provider, chat_url, stream_chat};
-pub use parse::{parse_json_response, parse_sse_stream};
+pub use http::{Provider, chat_url, stream_chat, stream_chat_cancellable};
+pub use parse::{parse_json_response, parse_sse_stream, parse_sse_stream_cancellable};
 pub use process::ProcessProvider;
 
 use crate::store::ToolCall;

@@ -6,7 +6,7 @@ use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 
@@ -307,6 +307,14 @@ fn serve_handles_send_mount_unmount_and_list_sessions() {
             .any(|item| item == "send"),
         "{hello}"
     );
+    assert!(
+        hello["capabilities"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item == "cancel"),
+        "{hello}"
+    );
 
     write_line(&mut stdin, "not json");
     let invalid_json = read_reply(&mut reader);
@@ -421,6 +429,100 @@ fn serve_handles_send_mount_unmount_and_list_sessions() {
 }
 
 #[test]
+fn serve_cancel_aborts_running_turn_and_returns_clean_error() {
+    let home = temp_dir("serve-cancel");
+    let extensions = home.join("extensions");
+    fs::create_dir_all(&extensions).unwrap();
+    let script = home.join("slow-provider.js");
+    fs::write(
+        &script,
+        "process.stdin.resume();\n\
+         process.stdin.on('end', () => {\n\
+           process.stdout.write(JSON.stringify({ type: 'text_delta', text: 'tick' }) + '\\n');\n\
+           setInterval(() => {}, 1000);\n\
+         });\n",
+    )
+    .unwrap();
+    fs::write(
+        home.join("config.json"),
+        json!({
+            "model": "cancel-model",
+            "provider_process": {
+                "command": "node",
+                "args": [script.to_string_lossy()],
+            },
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let (mut child, mut stdin, mut reader) = spawn_serve(&home);
+    let mut line = String::new();
+    let mut read_message = |reader: &mut BufReader<std::process::ChildStdout>| -> Value {
+        line.clear();
+        let read = reader.read_line(&mut line).expect("read serve reply");
+        assert!(read > 0, "serve closed stdout early");
+        serde_json::from_str(&line).expect("serve reply JSON")
+    };
+
+    write_line(
+        &mut stdin,
+        &json!({ "type": "cancel", "id": 1 }).to_string(),
+    );
+    let bad_cancel = read_message(&mut reader);
+    assert_eq!(bad_cancel["type"], "error");
+    assert!(
+        bad_cancel["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("target or session"),
+        "{bad_cancel}"
+    );
+
+    write_line(
+        &mut stdin,
+        &json!({ "type": "send", "id": 20, "session": "slow", "text": "go" }).to_string(),
+    );
+    let started = Instant::now();
+    let mut ticked = false;
+    while !ticked {
+        let message = read_message(&mut reader);
+        ticked = message["type"] == "event"
+            && message["event"] == "text_delta"
+            && message["id"] == 20
+            && message["text"] == "tick";
+    }
+    write_line(
+        &mut stdin,
+        &json!({ "type": "cancel", "id": 21, "target": 20 }).to_string(),
+    );
+    let mut cancelled = None;
+    let mut terminal = None;
+    while cancelled.is_none() || terminal.is_none() {
+        let message = read_message(&mut reader);
+        if message["type"] == "cancelled" && message["id"] == 21 {
+            cancelled = Some(message);
+        } else if message["id"] == 20 && message["type"] == "error" {
+            terminal = Some(message);
+        }
+    }
+    let cancelled = cancelled.unwrap();
+    assert_eq!(cancelled["count"], 1);
+    let terminal = terminal.unwrap();
+    assert_eq!(terminal["message"], "cancelled");
+    assert_eq!(terminal["cancelled"], true);
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "cancel took too long: {:?}",
+        started.elapsed()
+    );
+
+    drop(stdin);
+    let status = child.wait().expect("wait serve");
+    assert!(status.success());
+    let _ = fs::remove_dir_all(&home);
+}
+
+#[test]
 fn serve_protocol_schema_is_valid_json() {
     let schema: Value = serde_json::from_str(include_str!("../docs/serve-protocol.schema.json"))
         .expect("serve protocol schema JSON");
@@ -434,6 +536,8 @@ fn serve_protocol_schema_is_valid_json() {
     );
     for name in [
         "send_request",
+        "cancel_request",
+        "cancelled_response",
         "tool_progress_event",
         "done_response",
         "error_response",

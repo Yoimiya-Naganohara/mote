@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
+use crate::cancel::CANCELLED;
 use crate::config::McpServerConfig;
 
 const DEFAULT_TIMEOUT_MS: u64 = 30_000;
@@ -17,12 +18,15 @@ pub(super) enum McpError {
     Transport(String),
     /// The server answered, but reported a JSON-RPC or tool-level error.
     Remote(String),
+    /// The caller cancelled while waiting for the server.
+    Cancelled,
 }
 
 impl McpError {
     pub(super) fn message(self) -> String {
         match self {
             Self::Transport(message) | Self::Remote(message) => message,
+            Self::Cancelled => CANCELLED.to_owned(),
         }
     }
 }
@@ -122,6 +126,7 @@ impl McpSession {
                     "clientInfo": { "name": "mote", "version": env!("CARGO_PKG_VERSION") }
                 }),
                 None,
+                None,
             )
             .map_err(McpError::message)?;
         session
@@ -145,7 +150,11 @@ impl McpSession {
         method: &str,
         mut params: Value,
         mut on_progress: Option<&mut dyn FnMut(&str)>,
+        should_cancel: Option<&dyn Fn() -> bool>,
     ) -> Result<Value, McpError> {
+        if should_cancel.is_some_and(|is_cancelled| is_cancelled()) {
+            return Err(McpError::Cancelled);
+        }
         let timeout =
             Duration::from_millis(self.server.timeout_ms.unwrap_or(DEFAULT_TIMEOUT_MS).max(1));
         let deadline = Instant::now() + timeout;
@@ -172,12 +181,18 @@ impl McpSession {
             McpError::Transport(format!("flush MCP server `{}`: {error}", self.server.name))
         })?;
         loop {
+            if should_cancel.is_some_and(|is_cancelled| is_cancelled()) {
+                return Err(McpError::Cancelled);
+            }
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
                 return Err(McpError::Transport(format!(
                     "MCP server `{}` timed out waiting for `{method}`",
                     self.server.name
                 )));
+            }
+            if should_cancel.is_some_and(|is_cancelled| is_cancelled()) {
+                return Err(McpError::Cancelled);
             }
             let line = match self
                 .lines
@@ -249,7 +264,7 @@ impl McpSession {
                 Some(cursor) => json!({ "cursor": cursor }),
                 None => json!({}),
             };
-            let result = self.request("tools/list", params, None)?;
+            let result = self.request("tools/list", params, None, None)?;
             if let Some(list) = result.get("tools").and_then(Value::as_array) {
                 tools.extend(list.iter().cloned());
             }
@@ -270,11 +285,13 @@ impl McpSession {
         name: &str,
         arguments: &Value,
         on_progress: &mut dyn FnMut(&str),
+        should_cancel: Option<&dyn Fn() -> bool>,
     ) -> Result<String, McpError> {
         let result = self.request(
             "tools/call",
             json!({ "name": name, "arguments": arguments }),
             Some(on_progress),
+            should_cancel,
         )?;
         let text = content_text(&result);
         if result.get("isError").and_then(Value::as_bool) == Some(true) {

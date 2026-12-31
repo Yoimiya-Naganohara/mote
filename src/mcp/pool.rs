@@ -4,6 +4,7 @@ use std::sync::{Arc, Mutex};
 use serde_json::{Value, json};
 
 use super::client::{McpError, McpSession};
+use crate::cancel::CANCELLED;
 use crate::config::McpServerConfig;
 
 #[derive(Clone, Debug)]
@@ -102,6 +103,10 @@ impl McpPool {
             };
             match result {
                 Ok(value) => return Ok(value),
+                Err(McpError::Cancelled) => {
+                    self.evict(&server.name, &session);
+                    return Err(CANCELLED.to_owned());
+                }
                 Err(McpError::Remote(message)) => return Err(message),
                 Err(McpError::Transport(error)) if attempt == 0 => {
                     self.evict(&server.name, &session);
@@ -163,7 +168,7 @@ impl McpPool {
     }
 
     pub fn call_tool(&self, registered: &McpTool, arguments: &Value) -> Result<String, String> {
-        self.call_tool_with_progress(registered, arguments, &mut |_| {})
+        self.call_tool_cancellable(registered, arguments, &mut |_| {}, &|| false)
     }
 
     pub fn call_tool_with_progress(
@@ -172,12 +177,22 @@ impl McpPool {
         arguments: &Value,
         on_progress: &mut dyn FnMut(&str),
     ) -> Result<String, String> {
+        self.call_tool_cancellable(registered, arguments, on_progress, &|| false)
+    }
+
+    pub fn call_tool_cancellable(
+        &self,
+        registered: &McpTool,
+        arguments: &Value,
+        on_progress: &mut dyn FnMut(&str),
+        should_cancel: &dyn Fn() -> bool,
+    ) -> Result<String, String> {
         let server = self
             .server(&registered.server)
             .ok_or_else(|| format!("MCP server `{}` is not configured", registered.server))?;
         let remote = registered.remote_name.clone();
         self.with_session(server, |session| {
-            session.call_tool(&remote, arguments, on_progress)
+            session.call_tool(&remote, arguments, on_progress, Some(should_cancel))
         })
     }
 }

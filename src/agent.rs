@@ -7,14 +7,15 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 
+use crate::cancel::{CANCELLED, CancelToken};
 use crate::config::Config;
 use crate::hooks;
 use crate::job;
 use crate::manifest::{ToolManifest, ToolSet};
 use crate::mcp::{McpPool, McpTool};
-use crate::provider::{ProcessProvider, Provider, stream_chat};
+use crate::provider::{ProcessProvider, Provider, stream_chat_cancellable};
 use crate::store::{SessionStore, StoredMessage, ToolCall as StoredToolCall};
-use crate::tools::run_tool_with_progress;
+use crate::tools::run_tool_cancellable;
 
 #[derive(Clone, Debug)]
 pub enum AgentEvent {
@@ -432,7 +433,21 @@ impl Agent {
         input: &str,
         sink: &mut dyn EventSink,
     ) -> Result<String, String> {
+        let cancel = CancelToken::new();
+        self.run_turn_cancellable(session, input, sink, &cancel)
+    }
+
+    pub fn run_turn_cancellable(
+        &self,
+        session: &str,
+        input: &str,
+        sink: &mut dyn EventSink,
+        cancel: &CancelToken,
+    ) -> Result<String, String> {
         self.refresh_config_lenient();
+        if cancel.is_cancelled() {
+            return Err(CANCELLED.to_owned());
+        }
         self.refresh_manifests_lenient();
         let config = self.config();
         let mut messages = self.store.load(session)?;
@@ -482,16 +497,34 @@ impl Agent {
         let mut active: HashSet<String> = HashSet::new();
 
         for _ in 0..max_rounds {
+            if cancel.is_cancelled() {
+                return Err(CANCELLED.to_owned());
+            }
             let tools = self.advertised_tools(lazy, &active);
             let result = if let Some(process) = &process_provider {
-                process.stream_chat(&config.model, &api_messages, &tools, |delta| {
-                    sink.event(AgentEvent::TextDelta(delta.to_owned()));
-                })?
+                process.stream_chat_cancellable(
+                    &config.model,
+                    &api_messages,
+                    &tools,
+                    |delta| {
+                        sink.event(AgentEvent::TextDelta(delta.to_owned()));
+                    },
+                    || cancel.is_cancelled(),
+                )?
             } else {
-                stream_chat(&provider, &api_messages, &tools, |delta| {
-                    sink.event(AgentEvent::TextDelta(delta.to_owned()));
-                })?
+                stream_chat_cancellable(
+                    &provider,
+                    &api_messages,
+                    &tools,
+                    |delta| {
+                        sink.event(AgentEvent::TextDelta(delta.to_owned()));
+                    },
+                    || cancel.is_cancelled(),
+                )?
             };
+            if cancel.is_cancelled() {
+                return Err(CANCELLED.to_owned());
+            }
             let assistant = StoredMessage::assistant(
                 if result.text.is_empty() {
                     None
@@ -518,6 +551,7 @@ impl Agent {
                 &config,
                 lazy,
                 &mut active,
+                cancel,
                 sink,
                 &mut api_messages,
             )?;
@@ -535,6 +569,7 @@ impl Agent {
         config: &Config,
         lazy: bool,
         active: &mut HashSet<String>,
+        cancel: &CancelToken,
         sink: &mut dyn EventSink,
         api_messages: &mut Vec<Value>,
     ) -> Result<(), String> {
@@ -579,7 +614,9 @@ impl Agent {
                 let Ok(arguments) = &call.arguments else {
                     continue;
                 };
-                let raw = if call.name == "tool_find" {
+                let raw = if cancel.is_cancelled() {
+                    format!("tool error: {CANCELLED}")
+                } else if call.name == "tool_find" {
                     let (result, matched) = self.find_tool_definitions(arguments);
                     active.extend(matched);
                     result.to_string()
@@ -589,12 +626,19 @@ impl Agent {
                         call.name
                     )
                 } else {
-                    self.execute_tool(session, &call.name, arguments, config, &mut |text| {
-                        sink.event(AgentEvent::ToolProgress {
-                            name: call.name.clone(),
-                            text: text.to_owned(),
-                        });
-                    })
+                    self.execute_tool(
+                        session,
+                        &call.name,
+                        arguments,
+                        config,
+                        cancel,
+                        &mut |text| {
+                            sink.event(AgentEvent::ToolProgress {
+                                name: call.name.clone(),
+                                text: text.to_owned(),
+                            });
+                        },
+                    )
                 };
                 raw_results[index] = Some(raw);
             }
@@ -622,6 +666,7 @@ impl Agent {
                 let mut handles = Vec::with_capacity(runnable.len());
                 for (index, name, arguments) in runnable {
                     let tx = tx.clone();
+                    let cancel = cancel.clone();
                     let handle = scope.spawn(move || {
                         let mut progress = |text: &str| {
                             let _ = tx.send(BatchMessage::Progress {
@@ -629,8 +674,14 @@ impl Agent {
                                 text: text.to_owned(),
                             });
                         };
-                        let raw =
-                            self.execute_tool(session, name, arguments, config, &mut progress);
+                        let raw = self.execute_tool(
+                            session,
+                            name,
+                            arguments,
+                            config,
+                            &cancel,
+                            &mut progress,
+                        );
                         let _ = tx.send(BatchMessage::Done { index, raw });
                     });
                     handles.push((index, name, handle));
@@ -695,6 +746,9 @@ impl Agent {
             self.store.append(session, &tool_message)?;
             api_messages.push(stored_to_api(&tool_message));
         }
+        if cancel.is_cancelled() {
+            return Err(CANCELLED.to_owned());
+        }
         Ok(())
     }
 
@@ -704,10 +758,17 @@ impl Agent {
         name: &str,
         arguments: &Value,
         config: &Config,
+        cancel: &CancelToken,
         on_progress: &mut dyn FnMut(&str),
     ) -> String {
+        if cancel.is_cancelled() {
+            return format!("tool error: {CANCELLED}");
+        }
         if name == "job" {
-            return job::handle_tool(&self.home, session, arguments).to_string();
+            return job::handle_tool_cancellable(&self.home, session, arguments, &|| {
+                cancel.is_cancelled()
+            })
+            .to_string();
         }
         if name.starts_with("mcp__") {
             let tool = self
@@ -723,7 +784,9 @@ impl Agent {
                     .mcp_pool
                     .read()
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
-                return match pool.call_tool_with_progress(&tool, arguments, on_progress) {
+                return match pool
+                    .call_tool_cancellable(&tool, arguments, on_progress, &|| cancel.is_cancelled())
+                {
                     Ok(text) => text,
                     Err(error) => format!("tool error: {error}"),
                 };
@@ -740,7 +803,13 @@ impl Agent {
         let Some(manifest) = manifest else {
             return format!("tool error: unknown tool `{name}`");
         };
-        match run_tool_with_progress(&manifest, arguments, config.tool_timeout_ms, on_progress) {
+        match run_tool_cancellable(
+            &manifest,
+            arguments,
+            config.tool_timeout_ms,
+            on_progress,
+            &|| cancel.is_cancelled(),
+        ) {
             Ok(text) => text,
             Err(error) => format!("tool error: {error}"),
         }

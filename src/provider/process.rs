@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 use super::{ChatResult, retry_delay_ms};
+use crate::cancel::CANCELLED;
 use crate::config::ProviderProcessConfig;
 use crate::store::ToolCall;
 use crate::tools::{child_env_for, kill_tree};
@@ -41,7 +42,18 @@ impl ProcessProvider {
         model: &str,
         messages: &[Value],
         tools: &[Value],
+        on_text: impl FnMut(&str),
+    ) -> Result<ChatResult, String> {
+        self.stream_chat_cancellable(model, messages, tools, on_text, || false)
+    }
+
+    pub fn stream_chat_cancellable(
+        &self,
+        model: &str,
+        messages: &[Value],
+        tools: &[Value],
         mut on_text: impl FnMut(&str),
+        should_cancel: impl Fn() -> bool,
     ) -> Result<ChatResult, String> {
         let request = json!({
             "model": model,
@@ -54,14 +66,25 @@ impl ProcessProvider {
         let attempts = self.max_retries.saturating_add(1);
         let mut last_error = String::new();
         for attempt in 0..attempts {
+            if should_cancel() {
+                return Err(CANCELLED.to_owned());
+            }
             let mut emitted = false;
-            let result = self.stream_once(&request, &envs, &mut |text| {
-                emitted = true;
-                on_text(text);
-            });
+            let result = self.stream_once(
+                &request,
+                &envs,
+                &mut |text| {
+                    emitted = true;
+                    on_text(text);
+                },
+                &should_cancel,
+            );
             match result {
                 Ok(result) => return Ok(result),
                 Err(error) => {
+                    if error == CANCELLED || should_cancel() {
+                        return Err(CANCELLED.to_owned());
+                    }
                     last_error = error;
                     if emitted || attempt + 1 >= attempts {
                         return Err(last_error);
@@ -78,7 +101,11 @@ impl ProcessProvider {
         request: &str,
         envs: &[(String, String)],
         on_text: &mut dyn FnMut(&str),
+        should_cancel: &dyn Fn() -> bool,
     ) -> Result<ChatResult, String> {
+        if should_cancel() {
+            return Err(CANCELLED.to_owned());
+        }
         let mut builder = Command::new(&self.command);
         builder
             .args(&self.args)
@@ -133,25 +160,33 @@ impl ProcessProvider {
         let deadline = (timeout_ms > 0).then(|| Instant::now() + Duration::from_millis(timeout_ms));
         let mut result = ChatResult::default();
         'read: loop {
+            if should_cancel() {
+                kill_tree(&mut child);
+                return Err(CANCELLED.to_owned());
+            }
+            let wait = match deadline {
+                Some(deadline) => deadline
+                    .saturating_duration_since(Instant::now())
+                    .min(Duration::from_millis(50)),
+                None => Duration::from_millis(50),
+            };
             let next = match deadline {
                 Some(deadline) => {
-                    let remaining = deadline.saturating_duration_since(Instant::now());
-                    if remaining.is_zero() {
+                    if deadline.saturating_duration_since(Instant::now()).is_zero() {
                         kill_tree(&mut child);
                         return Err(format!("provider process timed out after {timeout_ms} ms"));
                     }
-                    match lines.recv_timeout(remaining) {
+                    match lines.recv_timeout(wait) {
                         Ok(line) => line,
-                        Err(RecvTimeoutError::Timeout) => {
-                            kill_tree(&mut child);
-                            return Err(format!(
-                                "provider process timed out after {timeout_ms} ms"
-                            ));
-                        }
+                        Err(RecvTimeoutError::Timeout) => continue,
                         Err(RecvTimeoutError::Disconnected) => None,
                     }
                 }
-                None => lines.recv().unwrap_or(None),
+                None => match lines.recv_timeout(wait) {
+                    Ok(line) => line,
+                    Err(RecvTimeoutError::Timeout) => continue,
+                    Err(RecvTimeoutError::Disconnected) => None,
+                },
             };
             let Some(line) = next else {
                 break 'read;
@@ -213,6 +248,10 @@ impl ProcessProvider {
             }
         }
         let status = loop {
+            if should_cancel() {
+                kill_tree(&mut child);
+                return Err(CANCELLED.to_owned());
+            }
             match child.try_wait() {
                 Ok(Some(status)) => break status,
                 Ok(None) => {

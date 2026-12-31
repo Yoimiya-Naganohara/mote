@@ -9,7 +9,8 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 
-use super::{child_env, run_process};
+use super::{child_env, run_process_cancellable};
+use crate::cancel::CANCELLED;
 use crate::manifest::ToolManifest;
 
 enum WorkerCallError {
@@ -17,12 +18,15 @@ enum WorkerCallError {
     Tool(String),
     /// The worker process or protocol failed; the call may be retried once.
     Transport(String),
+    /// The caller cancelled the turn while waiting for the worker.
+    Cancelled,
 }
 
 impl WorkerCallError {
     fn message(self) -> String {
         match self {
             Self::Tool(message) | Self::Transport(message) => message,
+            Self::Cancelled => CANCELLED.to_owned(),
         }
     }
 }
@@ -95,6 +99,7 @@ impl Worker {
         arguments: &Value,
         timeout_ms: u64,
         on_progress: &mut dyn FnMut(&str),
+        should_cancel: &dyn Fn() -> bool,
     ) -> Result<String, WorkerCallError> {
         let request = json!({ "arguments": arguments });
         writeln!(self.stdin, "{request}")
@@ -104,41 +109,33 @@ impl Worker {
             .map_err(|error| WorkerCallError::Transport(format!("flush worker: {error}")))?;
         let deadline = (timeout_ms > 0).then(|| Instant::now() + Duration::from_millis(timeout_ms));
         loop {
-            let line = match deadline {
-                Some(deadline) => {
-                    let remaining = deadline.saturating_duration_since(Instant::now());
-                    if remaining.is_zero() {
-                        return Err(WorkerCallError::Transport(format!(
-                            "worker timed out after {timeout_ms} ms"
-                        )));
-                    }
-                    match self.lines.recv_timeout(remaining) {
-                        Ok(Some(line)) => line,
-                        Ok(None) => {
-                            return Err(WorkerCallError::Transport(String::from(
-                                "worker closed stdout",
-                            )));
-                        }
-                        Err(RecvTimeoutError::Timeout) => {
-                            return Err(WorkerCallError::Transport(format!(
-                                "worker timed out after {timeout_ms} ms"
-                            )));
-                        }
-                        Err(RecvTimeoutError::Disconnected) => {
-                            return Err(WorkerCallError::Transport(String::from(
-                                "worker closed stdout",
-                            )));
-                        }
-                    }
+            if should_cancel() {
+                return Err(WorkerCallError::Cancelled);
+            }
+            let wait = match deadline {
+                Some(deadline) => deadline
+                    .saturating_duration_since(Instant::now())
+                    .min(Duration::from_millis(50)),
+                None => Duration::from_millis(50),
+            };
+            if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+                return Err(WorkerCallError::Transport(format!(
+                    "worker timed out after {timeout_ms} ms"
+                )));
+            }
+            let line = match self.lines.recv_timeout(wait) {
+                Ok(Some(line)) => line,
+                Ok(None) => {
+                    return Err(WorkerCallError::Transport(String::from(
+                        "worker closed stdout",
+                    )));
                 }
-                None => match self.lines.recv() {
-                    Ok(Some(line)) => line,
-                    Ok(None) | Err(_) => {
-                        return Err(WorkerCallError::Transport(String::from(
-                            "worker closed stdout",
-                        )));
-                    }
-                },
+                Err(RecvTimeoutError::Timeout) => continue,
+                Err(RecvTimeoutError::Disconnected) => {
+                    return Err(WorkerCallError::Transport(String::from(
+                        "worker closed stdout",
+                    )));
+                }
             };
             let value: Value = serde_json::from_str(line.trim()).map_err(|error| {
                 WorkerCallError::Transport(format!("worker returned invalid JSON: {error}"))
@@ -361,52 +358,75 @@ fn run_persistent_tool(
     arguments: &Value,
     timeout_ms: u64,
     on_progress: &mut dyn FnMut(&str),
+    should_cancel: &dyn Fn() -> bool,
 ) -> Result<String, String> {
     let mut last_error = String::new();
     for attempt in 0..2 {
+        if should_cancel() {
+            return Err(CANCELLED.to_owned());
+        }
         let (identity, worker) = acquire_worker(manifest)?;
         let mut emitted = false;
         let result = {
             let mut guard = worker
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            guard.call(arguments, timeout_ms, &mut |text| {
-                emitted = true;
-                on_progress(text);
-            })
+            guard.call(
+                arguments,
+                timeout_ms,
+                &mut |text| {
+                    emitted = true;
+                    on_progress(text);
+                },
+                should_cancel,
+            )
         };
         match result {
             Ok(text) => return Ok(text),
+            Err(WorkerCallError::Cancelled) => {
+                evict_worker(&identity, &worker);
+                return Err(CANCELLED.to_owned());
+            }
             Err(error @ WorkerCallError::Tool(_)) => return Err(error.message()),
-            Err(error @ WorkerCallError::Transport(_)) if attempt == 0 && !emitted => {
+            Err(error @ WorkerCallError::Transport(_))
+                if attempt == 0 && !emitted && !should_cancel() =>
+            {
                 evict_worker(&identity, &worker);
                 last_error = error.message();
             }
-            Err(error @ WorkerCallError::Transport(_)) => return Err(error.message()),
+            Err(error @ WorkerCallError::Transport(_)) => {
+                if should_cancel() {
+                    evict_worker(&identity, &worker);
+                    return Err(CANCELLED.to_owned());
+                }
+                return Err(error.message());
+            }
         }
     }
     Err(last_error)
 }
 
-pub fn run_tool_with_progress(
+pub fn run_tool_cancellable(
     manifest: &ToolManifest,
     arguments: &serde_json::Value,
     timeout_ms: u64,
     on_progress: &mut dyn FnMut(&str),
+    should_cancel: &dyn Fn() -> bool,
 ) -> Result<String, String> {
     if manifest.persistent {
-        return run_persistent_tool(manifest, arguments, timeout_ms, on_progress)
-            .map_err(|error| format!("tool `{}`: {error}", manifest.name));
+        return run_persistent_tool(manifest, arguments, timeout_ms, on_progress, should_cancel)
+            .map_err(|error| format_tool_error(manifest, error));
     }
-    let output = run_process(
+    let output = run_process_cancellable(
         &manifest.command,
         &manifest.args,
         child_env(manifest),
         manifest.cwd.as_deref(),
         &format!("{arguments}\n"),
         timeout_ms,
+        should_cancel,
     )
-    .map_err(|error| format!("tool `{}`: {error}", manifest.name))?;
+    .map_err(|error| format_tool_error(manifest, error))?;
     if !output.status.success() {
         let text = if output.stderr.trim().is_empty() {
             output.stdout.trim()
@@ -422,12 +442,29 @@ pub fn run_tool_with_progress(
     Ok(output.stdout.trim_end().to_owned())
 }
 
+fn format_tool_error(manifest: &ToolManifest, error: String) -> String {
+    if error == CANCELLED {
+        error
+    } else {
+        format!("tool `{}`: {error}", manifest.name)
+    }
+}
+
+pub fn run_tool_with_progress(
+    manifest: &ToolManifest,
+    arguments: &serde_json::Value,
+    timeout_ms: u64,
+    on_progress: &mut dyn FnMut(&str),
+) -> Result<String, String> {
+    run_tool_cancellable(manifest, arguments, timeout_ms, on_progress, &|| false)
+}
+
 pub fn run_tool(
     manifest: &ToolManifest,
     arguments: &serde_json::Value,
     timeout_ms: u64,
 ) -> Result<String, String> {
-    run_tool_with_progress(manifest, arguments, timeout_ms, &mut |_| {})
+    run_tool_cancellable(manifest, arguments, timeout_ms, &mut |_| {}, &|| false)
 }
 
 #[cfg(test)]

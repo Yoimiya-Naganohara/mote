@@ -1,4 +1,5 @@
 pub mod agent;
+pub mod cancel;
 pub mod config;
 pub mod hooks;
 pub mod job;

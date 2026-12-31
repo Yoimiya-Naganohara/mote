@@ -4,20 +4,35 @@ use std::io::BufRead;
 use serde_json::Value;
 
 use super::ChatResult;
+use crate::cancel::CANCELLED;
 use crate::store::ToolCall;
 
 pub fn parse_sse_stream<R: BufRead>(
+    reader: R,
+    on_text: &mut (impl FnMut(&str) + ?Sized),
+) -> Result<ChatResult, String> {
+    parse_sse_stream_cancellable(reader, on_text, &|| false)
+}
+
+pub fn parse_sse_stream_cancellable<R: BufRead>(
     mut reader: R,
     on_text: &mut (impl FnMut(&str) + ?Sized),
+    should_cancel: &dyn Fn() -> bool,
 ) -> Result<ChatResult, String> {
     let mut result = ChatResult::default();
     let mut line = String::new();
     let mut pending_calls: BTreeMap<u64, ToolCall> = Default::default();
     loop {
+        if should_cancel() {
+            return Err(CANCELLED.to_owned());
+        }
         line.clear();
         let read = reader
             .read_line(&mut line)
             .map_err(|error| format!("read SSE: {error}"))?;
+        if should_cancel() {
+            return Err(CANCELLED.to_owned());
+        }
         if read == 0 {
             break;
         }
@@ -160,6 +175,28 @@ mod tests {
         assert_eq!(result.tool_calls[0].id, "c1");
         assert_eq!(result.tool_calls[0].name, "echo");
         assert_eq!(result.tool_calls[0].arguments, "{\"text\":\"hi\"}");
+    }
+
+    #[test]
+    fn cancellable_sse_stops_after_current_chunk() {
+        let sse = concat!(
+            "data: {\"choices\":[{\"delta\":{\"content\":\"hel\"}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"lo\"}}]}\n\n",
+            "data: [DONE]\n\n"
+        );
+        let cancel = std::cell::Cell::new(false);
+        let mut streamed = String::new();
+        let error = parse_sse_stream_cancellable(
+            Cursor::new(sse),
+            &mut |text| {
+                streamed.push_str(text);
+                cancel.set(true);
+            },
+            &|| cancel.get(),
+        )
+        .expect_err("should cancel");
+        assert_eq!(error, CANCELLED);
+        assert_eq!(streamed, "hel");
     }
 
     #[test]

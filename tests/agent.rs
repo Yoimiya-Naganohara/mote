@@ -4,9 +4,10 @@ use std::net::TcpListener;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::thread;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use mote::agent::{Agent, AgentEvent, EventSink};
+use mote::cancel::{CANCELLED, CancelToken};
 use mote::config::Config;
 use mote::store::SessionStore;
 use serde_json::{Value, json};
@@ -329,6 +330,77 @@ fn agent_emits_tool_progress_from_persistent_worker() {
         "{:?}",
         sink.events
     );
+    server.join().expect("mock server");
+    let _ = fs::remove_dir_all(&home);
+}
+
+#[test]
+fn agent_cancel_during_tool_records_cancelled_tool_result() {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind mock provider");
+    let port = listener.local_addr().unwrap().port();
+    let server = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().expect("accept first");
+        let _ = read_request(&mut stream);
+        respond(
+            &mut stream,
+            concat!(
+                "data: {\"choices\":[{\"delta\":{\"tool_calls\":[",
+                "{\"index\":0,\"id\":\"call_c\",\"function\":{\"name\":\"slow_tool\",\"arguments\":\"{}\"}}",
+                "]}}]}\n\n",
+                "data: [DONE]\n\n"
+            ),
+        );
+    });
+
+    let home = temp_dir();
+    let extensions = home.join("extensions");
+    fs::create_dir_all(&extensions).unwrap();
+    let manifest = if cfg!(windows) {
+        json!({
+            "name": "slow_tool",
+            "description": "slow cancellation test",
+            "command": "powershell.exe",
+            "args": ["-NoProfile", "-Command", "Start-Sleep -Seconds 20"],
+            "parameters": { "type": "object", "properties": {} }
+        })
+    } else {
+        json!({
+            "name": "slow_tool",
+            "description": "slow cancellation test",
+            "command": "sh",
+            "args": ["-c", "sleep 20"],
+            "parameters": { "type": "object", "properties": {} }
+        })
+    };
+    fs::write(extensions.join("slow_tool.tool.json"), manifest.to_string()).unwrap();
+    let config = Config {
+        base_url: format!("http://127.0.0.1:{port}"),
+        model: String::from("test-model"),
+        api_key: String::from("test-key"),
+        extensions: vec![extensions.to_string_lossy().into_owned()],
+        ..Config::default()
+    };
+    let agent = Agent::new(config, home.clone()).expect("agent");
+    let cancel = CancelToken::new();
+    let worker_cancel = cancel.clone();
+    let result = thread::scope(|scope| {
+        let handle = scope.spawn(move || {
+            let mut sink = CollectSink::default();
+            agent.run_turn_cancellable("cancel-tool", "go", &mut sink, &worker_cancel)
+        });
+        thread::sleep(Duration::from_millis(250));
+        cancel.cancel();
+        handle.join().expect("agent thread")
+    });
+    assert_eq!(result.expect_err("turn should be cancelled"), CANCELLED);
+
+    let stored = SessionStore::new(&home)
+        .load("cancel-tool")
+        .expect("load session");
+    let roles: Vec<&str> = stored.iter().map(|message| message.role.as_str()).collect();
+    assert_eq!(roles, vec!["user", "assistant", "tool"]);
+    let tool_result = stored[2].content.as_deref().unwrap_or_default();
+    assert!(tool_result.contains("cancelled"), "{tool_result}");
     server.join().expect("mock server");
     let _ = fs::remove_dir_all(&home);
 }

@@ -97,20 +97,22 @@ mote job '{"operation":"start","command":"echo hi"}'
 ```json
 {"type":"hello","id":1}
 {"type":"send","id":2,"session":"demo","text":"hello"}
-{"type":"list_sessions","id":3}
-{"type":"list_tools","id":4}
-{"type":"inspect","id":5,"session":"demo"}
-{"type":"mount","id":6,"dir":"D:/my-tools"}
-{"type":"unmount","id":7,"dir":"D:/my-tools"}
-{"type":"reload","id":8}
+{"type":"cancel","id":3,"target":2}
+{"type":"cancel","id":4,"session":"demo"}
+{"type":"list_sessions","id":5}
+{"type":"list_tools","id":6}
+{"type":"inspect","id":7,"session":"demo"}
+{"type":"mount","id":8,"dir":"D:/my-tools"}
+{"type":"unmount","id":9,"dir":"D:/my-tools"}
+{"type":"reload","id":10}
 ```
 
 `hello` (or `ping`) returns protocol metadata:
 ```json
-{"type":"hello","id":1,"protocol":1,"version":"0.1.0","capabilities":["send","hello","list_sessions","list_tools","inspect","mount","unmount","reload"]}
+{"type":"hello","id":1,"protocol":1,"version":"0.1.0","capabilities":["send","hello","cancel","list_sessions","list_tools","inspect","mount","unmount","reload"]}
 ```
 
-For `send`, events are `text_delta`, `tool_call`, `tool_progress`, `tool_result`, then `done` or `error`, each carrying the request `id` and `session`. Management requests reply with `tools`, `sessions`, `context`, `reloaded` or `error`. Protocol version is currently `1`. The machine-readable v1 schema is in `docs/serve-protocol.schema.json`.
+For `send`, events are `text_delta`, `tool_call`, `tool_progress`, `tool_result`, then `done` or `error`, each carrying the request `id` and `session`. `cancel` matches an in-flight or queued send by `target` (the send request's `id`) and/or `session`; it replies with `{"type":"cancelled","id":...,"count":N}` and the aborted send ends with an `error` whose `message` is `"cancelled"` and `cancelled: true`. Cancellation is cooperative: provider streams check between chunks, process/persistent/MCP tools terminate, and a transcript interrupted mid-tool still records cancelled tool results so the next turn stays valid. Management requests reply with `tools`, `sessions`, `context`, `reloaded` or `error`. Protocol version is currently `1`. The machine-readable v1 schema is in `docs/serve-protocol.schema.json`.
 
 ### HTTP bridge example
 
@@ -118,6 +120,7 @@ For `send`, events are `text_delta`, `tool_call`, `tool_progress`, `tool_result`
 
 - `GET /health`, `GET /tools`, `GET /sessions`
 - `POST /inspect` with `{session, prompt}`
+- `POST /cancel` with `{target?, session?}`
 - `POST /send` with `{session, text}` → `text/event-stream` forwarding `tool_call`, `tool_progress`, `tool_result`, `text_delta`, `done` / `error`
 
 It is a local example; add authentication/TLS at a reverse proxy before exposing it beyond localhost.

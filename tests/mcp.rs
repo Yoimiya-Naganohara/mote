@@ -1,7 +1,10 @@
 use std::collections::HashMap;
 use std::fs;
 use std::process::{Command, Stdio};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use mote::config::McpServerConfig;
 use mote::mcp::McpPool;
@@ -37,7 +40,9 @@ rl.on('line', (line) => {
     if (log) fs.appendFileSync(log, text + '\n');
     if (text === 'crash') process.exit(1);
     calls += 1;
-    if (text === 'progress') {
+    if (text === 'hang') {
+      // Intentionally do not reply until the client cancels/kills the session.
+    } else if (text === 'progress') {
       if (m.params._meta && m.params._meta.progressToken) {
         process.stdout.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/progress', params: { progressToken: m.params._meta.progressToken, progress: 1, total: 2, message: 'halfway' } }) + '\n');
       }
@@ -125,6 +130,27 @@ fn mcp_pool_reuses_sessions_and_reconnects_after_failure() {
         .expect("progress call");
     assert_eq!(progressed, "progress-done:calls=7");
     assert_eq!(progress, vec![String::from("halfway")]);
+
+    let cancel = Arc::new(AtomicBool::new(false));
+    let flag = cancel.clone();
+    let cancelled = thread::scope(|scope| {
+        let handle = scope.spawn(|| {
+            pool.call_tool_cancellable(&tools[0], &json!({ "text": "hang" }), &mut |_| {}, &|| {
+                flag.load(Ordering::SeqCst)
+            })
+        });
+        thread::sleep(Duration::from_millis(200));
+        cancel.store(true, Ordering::SeqCst);
+        handle.join().expect("cancel thread")
+    });
+    assert_eq!(
+        cancelled.expect_err("cancel should abort call"),
+        "cancelled"
+    );
+    let after_cancel = pool
+        .call_tool(&tools[0], &json!({ "text": "recovered" }))
+        .expect("session reconnects after cancel");
+    assert_eq!(after_cancel, "echo:recovered:calls=1");
 
     let failed = pool.call_tool(&tools[0], &json!({ "text": "crash" }));
     assert!(failed.is_err(), "crash should fail: {failed:?}");

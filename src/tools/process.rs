@@ -5,6 +5,8 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::cancel::CANCELLED;
+
 /// How long to wait for stdout/stderr pipes after the child itself exits.
 /// A descendant may keep the pipe open indefinitely; waiting forever would
 /// hang the whole agent even though the tool command already finished.
@@ -49,6 +51,21 @@ pub fn run_process(
     input: &str,
     timeout_ms: u64,
 ) -> Result<ProcessOutput, String> {
+    run_process_cancellable(command, args, envs, cwd, input, timeout_ms, &|| false)
+}
+
+pub fn run_process_cancellable(
+    command: &str,
+    args: &[String],
+    envs: Vec<(String, String)>,
+    cwd: Option<&str>,
+    input: &str,
+    timeout_ms: u64,
+    should_cancel: &dyn Fn() -> bool,
+) -> Result<ProcessOutput, String> {
+    if should_cancel() {
+        return Err(CANCELLED.to_owned());
+    }
     let mut builder = Command::new(command);
     builder
         .args(args)
@@ -83,6 +100,10 @@ pub fn run_process(
 
     let deadline = Instant::now() + Duration::from_millis(timeout_ms);
     let status = loop {
+        if should_cancel() {
+            kill_tree(&mut child);
+            return Err(CANCELLED.to_owned());
+        }
         match child.try_wait() {
             Ok(Some(status)) => break status,
             Ok(None) => {}

@@ -5,8 +5,9 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use super::parse::{parse_json_response, parse_sse_stream};
+use super::parse::{parse_json_response, parse_sse_stream_cancellable};
 use super::{ChatResult, retry_delay_ms};
+use crate::cancel::CANCELLED;
 
 pub struct Provider {
     pub base_url: String,
@@ -38,19 +39,41 @@ pub fn stream_chat(
     provider: &Provider,
     messages: &[Value],
     tools: &[Value],
+    on_text: impl FnMut(&str),
+) -> Result<ChatResult, String> {
+    stream_chat_cancellable(provider, messages, tools, on_text, || false)
+}
+
+pub fn stream_chat_cancellable(
+    provider: &Provider,
+    messages: &[Value],
+    tools: &[Value],
     mut on_text: impl FnMut(&str),
+    should_cancel: impl Fn() -> bool,
 ) -> Result<ChatResult, String> {
     let attempts = provider.max_retries.saturating_add(1);
     let mut last_error = String::new();
     for attempt in 0..attempts {
+        if should_cancel() {
+            return Err(CANCELLED.to_owned());
+        }
         let mut emitted = false;
-        let result = stream_once(provider, messages, tools, &mut |text| {
-            emitted = true;
-            on_text(text);
-        });
+        let result = stream_once(
+            provider,
+            messages,
+            tools,
+            &mut |text| {
+                emitted = true;
+                on_text(text);
+            },
+            &should_cancel,
+        );
         match result {
             Ok(result) => return Ok(result),
             Err(error) => {
+                if error == CANCELLED || should_cancel() {
+                    return Err(CANCELLED.to_owned());
+                }
                 let retryable = is_retryable(&error);
                 last_error = error;
                 if emitted || !retryable || attempt + 1 >= attempts {
@@ -94,7 +117,11 @@ fn stream_once(
     messages: &[Value],
     tools: &[Value],
     on_text: &mut dyn FnMut(&str),
+    should_cancel: &dyn Fn() -> bool,
 ) -> Result<ChatResult, String> {
+    if should_cancel() {
+        return Err(CANCELLED.to_owned());
+    }
     let mut body = json!({
         "model": provider.model,
         "messages": messages,
@@ -132,17 +159,23 @@ fn stream_once(
         }
         Err(error) => return Err(format!("provider request failed: {error}")),
     };
+    if should_cancel() {
+        return Err(CANCELLED.to_owned());
+    }
     let content_type = response
         .header("content-type")
         .unwrap_or_default()
         .to_ascii_lowercase();
     let result = if content_type.contains("text/event-stream") {
         let reader = response.into_reader();
-        parse_sse_stream(BufReader::new(reader), on_text)?
+        parse_sse_stream_cancellable(BufReader::new(reader), on_text, should_cancel)?
     } else {
         let text = response
             .into_string()
             .map_err(|error| format!("read provider response: {error}"))?;
+        if should_cancel() {
+            return Err(CANCELLED.to_owned());
+        }
         parse_json_response(&text, on_text)?
     };
     Ok(result)

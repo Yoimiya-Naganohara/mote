@@ -7,8 +7,8 @@ mod worker;
 pub(crate) use env::child_env;
 pub use env::child_env_for;
 pub(crate) use process::kill_tree;
-pub use process::{ProcessOutput, run_process};
-pub use worker::{run_tool, run_tool_with_progress};
+pub use process::{ProcessOutput, run_process, run_process_cancellable};
+pub use worker::{run_tool, run_tool_cancellable, run_tool_with_progress};
 
 #[cfg(test)]
 mod tests {
@@ -69,6 +69,47 @@ mod tests {
             Err(error) => error,
         };
         assert!(error.contains("timed out"), "{error}");
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn cancellable_process_stops_quickly() {
+        let (command, args) = if cfg!(windows) {
+            (
+                String::from("powershell.exe"),
+                vec![
+                    String::from("-NoProfile"),
+                    String::from("-Command"),
+                    String::from("Start-Sleep -Seconds 20"),
+                ],
+            )
+        } else {
+            (
+                String::from("sh"),
+                vec![String::from("-c"), String::from("sleep 20")],
+            )
+        };
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = cancel.clone();
+        let handle = std::thread::spawn(move || {
+            run_process_cancellable(
+                &command,
+                &args,
+                std::env::vars().collect(),
+                None,
+                "",
+                20000,
+                &|| flag.load(std::sync::atomic::Ordering::SeqCst),
+            )
+        });
+        std::thread::sleep(Duration::from_millis(150));
+        cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+        let started = Instant::now();
+        let error = handle
+            .join()
+            .expect("cancel thread")
+            .expect_err("process should be cancelled");
+        assert!(error.contains("cancelled"), "{error}");
         assert!(started.elapsed() < Duration::from_secs(5));
     }
 

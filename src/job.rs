@@ -17,6 +17,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::cancel::CANCELLED;
+
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
 const IDLE_DEFAULT_MS: u64 = 10 * 60 * 1000;
@@ -485,7 +487,12 @@ fn call_runner(dir: &Path, request: &Value) -> Result<Value, String> {
     }
 }
 
-fn wait_for_job(dir: &Path, session: &str, arguments: &Value) -> Value {
+fn wait_for_job(
+    dir: &Path,
+    session: &str,
+    arguments: &Value,
+    should_cancel: &dyn Fn() -> bool,
+) -> Value {
     let Some(job_id) = arguments
         .get("job_id")
         .and_then(Value::as_str)
@@ -503,6 +510,9 @@ fn wait_for_job(dir: &Path, session: &str, arguments: &Value) -> Value {
         Some(Instant::now() + Duration::from_millis(wait_ms))
     };
     loop {
+        if should_cancel() {
+            return json!({ "ok": false, "error": CANCELLED });
+        }
         let request = json!({
             "operation": "status",
             "job_id": job_id,
@@ -530,6 +540,15 @@ fn wait_for_job(dir: &Path, session: &str, arguments: &Value) -> Value {
 
 /// Tool handler for the built-in `job` tool. `home` locates the jobs dir.
 pub fn handle_tool(home: &Path, session: &str, arguments: &Value) -> Value {
+    handle_tool_cancellable(home, session, arguments, &|| false)
+}
+
+pub fn handle_tool_cancellable(
+    home: &Path,
+    session: &str,
+    arguments: &Value,
+    should_cancel: &dyn Fn() -> bool,
+) -> Value {
     let operation = arguments
         .get("operation")
         .and_then(Value::as_str)
@@ -544,7 +563,10 @@ pub fn handle_tool(home: &Path, session: &str, arguments: &Value) -> Value {
     }
     let dir = home.join("jobs");
     if operation == "wait" {
-        return wait_for_job(&dir, session, arguments);
+        return wait_for_job(&dir, session, arguments, should_cancel);
+    }
+    if should_cancel() {
+        return json!({ "ok": false, "error": CANCELLED });
     }
     let mut request = arguments.clone();
     if let Some(object) = request.as_object_mut() {

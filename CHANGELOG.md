@@ -1,12 +1,13 @@
 # Changelog
 
-## Unreleased
+## 0.3.6 — 2026-12-31
 
 ### Added
 - `.github/dependabot.yml` enables weekly grouped updates for Cargo dependencies and GitHub Actions, validated by the workflow policy test.
 
 ### Changed
 - HTTP provider migrated to ureq 3 (`http_status_as_error(false)` + explicit status/body handling, per-read/write timeouts and preserved retry classification).
+- GitHub Actions `checkout`, `upload-artifact` and `download-artifact` updated to pinned v7.0.1 / v7.0.2 / v8.0.2 SHAs via Dependabot.
 
 ## 0.3.5 — 2026-12-31
 

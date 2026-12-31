@@ -1,0 +1,213 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://tiny-agent.local/serve-protocol-v1.schema.json",
+  "title": "tiny-agent serve JSONL protocol v1",
+  "description": "One JSON object per line over stdin/stdout. Requests are written by the frontend; responses and events are written by tiny-agent serve. Protocol version is reported by the hello response.",
+  "oneOf": [
+    { "$ref": "#/$defs/hello_request" },
+    { "$ref": "#/$defs/send_request" },
+    { "$ref": "#/$defs/list_sessions_request" },
+    { "$ref": "#/$defs/list_tools_request" },
+    { "$ref": "#/$defs/inspect_request" },
+    { "$ref": "#/$defs/mount_request" },
+    { "$ref": "#/$defs/unmount_request" },
+    { "$ref": "#/$defs/reload_request" },
+    { "$ref": "#/$defs/hello_response" },
+    { "$ref": "#/$defs/text_delta_event" },
+    { "$ref": "#/$defs/tool_call_event" },
+    { "$ref": "#/$defs/tool_progress_event" },
+    { "$ref": "#/$defs/tool_result_event" },
+    { "$ref": "#/$defs/done_response" },
+    { "$ref": "#/$defs/tools_response" },
+    { "$ref": "#/$defs/sessions_response" },
+    { "$ref": "#/$defs/context_response" },
+    { "$ref": "#/$defs/reloaded_response" },
+    { "$ref": "#/$defs/error_response" }
+  ],
+  "$defs": {
+    "hello_request": {
+      "type": "object",
+      "required": ["type"],
+      "properties": {
+        "type": { "enum": ["hello", "ping"] },
+        "id": {}
+      }
+    },
+    "send_request": {
+      "type": "object",
+      "required": ["type", "text"],
+      "properties": {
+        "type": { "const": "send" },
+        "id": {},
+        "session": { "type": "string" },
+        "text": { "type": "string", "minLength": 1 }
+      }
+    },
+    "list_sessions_request": {
+      "type": "object",
+      "required": ["type"],
+      "properties": {
+        "type": { "const": "list_sessions" },
+        "id": {}
+      }
+    },
+    "list_tools_request": {
+      "type": "object",
+      "required": ["type"],
+      "properties": {
+        "type": { "const": "list_tools" },
+        "id": {}
+      }
+    },
+    "inspect_request": {
+      "type": "object",
+      "required": ["type"],
+      "properties": {
+        "type": { "const": "inspect" },
+        "id": {},
+        "session": { "type": "string" },
+        "prompt": { "type": "string" }
+      }
+    },
+    "mount_request": {
+      "type": "object",
+      "required": ["type", "dir"],
+      "properties": {
+        "type": { "const": "mount" },
+        "id": {},
+        "dir": { "type": "string" }
+      }
+    },
+    "unmount_request": {
+      "type": "object",
+      "required": ["type", "dir"],
+      "properties": {
+        "type": { "const": "unmount" },
+        "id": {},
+        "dir": { "type": "string" }
+      }
+    },
+    "reload_request": {
+      "type": "object",
+      "required": ["type"],
+      "properties": {
+        "type": { "const": "reload" },
+        "id": {}
+      }
+    },
+    "hello_response": {
+      "type": "object",
+      "required": ["type", "protocol", "version", "capabilities"],
+      "properties": {
+        "type": { "const": "hello" },
+        "id": {},
+        "protocol": { "const": 1 },
+        "version": { "type": "string" },
+        "capabilities": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "text_delta_event": {
+      "type": "object",
+      "required": ["type", "event", "session", "text"],
+      "properties": {
+        "type": { "const": "event" },
+        "event": { "const": "text_delta" },
+        "id": {},
+        "session": { "type": "string" },
+        "text": { "type": "string" }
+      }
+    },
+    "tool_call_event": {
+      "type": "object",
+      "required": ["type", "event", "session", "name", "arguments"],
+      "properties": {
+        "type": { "const": "event" },
+        "event": { "const": "tool_call" },
+        "id": {},
+        "session": { "type": "string" },
+        "name": { "type": "string" },
+        "arguments": {}
+      }
+    },
+    "tool_progress_event": {
+      "type": "object",
+      "required": ["type", "event", "session", "name", "text"],
+      "properties": {
+        "type": { "const": "event" },
+        "event": { "const": "tool_progress" },
+        "id": {},
+        "session": { "type": "string" },
+        "name": { "type": "string" },
+        "text": { "type": "string" }
+      }
+    },
+    "tool_result_event": {
+      "type": "object",
+      "required": ["type", "event", "session", "name", "text"],
+      "properties": {
+        "type": { "const": "event" },
+        "event": { "const": "tool_result" },
+        "id": {},
+        "session": { "type": "string" },
+        "name": { "type": "string" },
+        "text": { "type": "string" }
+      }
+    },
+    "done_response": {
+      "type": "object",
+      "required": ["type", "session", "text"],
+      "properties": {
+        "type": { "const": "done" },
+        "id": {},
+        "session": { "type": "string" },
+        "text": { "type": "string" }
+      }
+    },
+    "tools_response": {
+      "type": "object",
+      "required": ["type", "tools"],
+      "properties": {
+        "type": { "const": "tools" },
+        "id": {},
+        "tools": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "sessions_response": {
+      "type": "object",
+      "required": ["type", "sessions"],
+      "properties": {
+        "type": { "const": "sessions" },
+        "id": {},
+        "sessions": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "context_response": {
+      "type": "object",
+      "required": ["type", "context"],
+      "properties": {
+        "type": { "const": "context" },
+        "id": {},
+        "context": { "type": "object" }
+      }
+    },
+    "reloaded_response": {
+      "type": "object",
+      "required": ["type", "tools"],
+      "properties": {
+        "type": { "const": "reloaded" },
+        "id": {},
+        "tools": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "error_response": {
+      "type": "object",
+      "required": ["type", "message"],
+      "properties": {
+        "type": { "const": "error" },
+        "id": {},
+        "session": { "type": "string" },
+        "message": { "type": "string" }
+      }
+    }
+  }
+}

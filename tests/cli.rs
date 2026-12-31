@@ -424,6 +424,31 @@ fn serve_handles_send_mount_unmount_and_list_sessions() {
 }
 
 #[test]
+fn serve_protocol_schema_is_valid_json() {
+    let schema: Value = serde_json::from_str(include_str!("../docs/serve-protocol.schema.json"))
+        .expect("serve protocol schema JSON");
+    assert_eq!(
+        schema["$schema"],
+        "https://json-schema.org/draft/2020-12/schema"
+    );
+    assert_eq!(
+        schema["$defs"]["hello_response"]["properties"]["protocol"]["const"],
+        1
+    );
+    for name in [
+        "send_request",
+        "tool_progress_event",
+        "done_response",
+        "error_response",
+    ] {
+        assert!(
+            schema["$defs"].get(name).is_some(),
+            "missing schema def {name}"
+        );
+    }
+}
+
+#[test]
 fn serve_runs_different_sessions_concurrently() {
     let home = temp_dir("serve-concurrent");
     let extensions = home.join("extensions");

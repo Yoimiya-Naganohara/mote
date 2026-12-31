@@ -108,7 +108,7 @@ tiny-agent job '{"operation":"start","command":"echo hi"}'
 {"type":"hello","id":1,"protocol":1,"version":"0.1.0","capabilities":["send","hello","list_sessions","list_tools","inspect","mount","unmount","reload"]}
 ```
 
-For `send`, events are `text_delta`, `tool_call`, `tool_progress`, `tool_result`, then `done` or `error`, each carrying the request `id` and `session`. Management requests reply with `tools`, `sessions`, `context`, `reloaded` or `error`. Protocol version is currently `1`.
+For `send`, events are `text_delta`, `tool_call`, `tool_progress`, `tool_result`, then `done` or `error`, each carrying the request `id` and `session`. Management requests reply with `tools`, `sessions`, `context`, `reloaded` or `error`. Protocol version is currently `1`. The machine-readable v1 schema is in `docs/serve-protocol.schema.json`.
 
 ## Dynamic mounting
 

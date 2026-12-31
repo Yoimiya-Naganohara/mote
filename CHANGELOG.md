@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.20 — 2026-12-31
+
+### Security
+- Pin Node.js 26.15.1 through SHA-pinned `actions/setup-node` v7.2.0 in every CI, Security and Release job that executes repository Node scripts; workflow policy tests reject missing/unpinned setup-node steps and jobs that invoke Node without it.
+
 ## 0.3.19 — 2026-12-31
 
 ### Security

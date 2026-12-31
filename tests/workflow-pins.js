@@ -33,6 +33,31 @@ function stepBlock(lines, index) {
   return block.join('\n');
 }
 
+function readJobs(text) {
+  const jobs = new Map();
+  let inJobs = false;
+  let currentJob = null;
+  for (const line of text.split(/\r?\n/)) {
+    if (!inJobs) {
+      if (/^jobs:\s*$/.test(line)) inJobs = true;
+      continue;
+    }
+    if (/^\S/.test(line)) {
+      inJobs = false;
+      currentJob = null;
+      continue;
+    }
+    const jobMatch = line.match(/^  ([A-Za-z0-9_-]+):\s*$/);
+    if (jobMatch) {
+      currentJob = jobMatch[1];
+      jobs.set(currentJob, []);
+      continue;
+    }
+    if (currentJob) jobs.get(currentJob).push(line);
+  }
+  return jobs;
+}
+
 for (const file of files) {
   const full = path.join(workflowDir, file);
   const lines = fs.readFileSync(full, 'utf8').split(/\r?\n/);
@@ -223,6 +248,72 @@ for (const file of files) {
 for (const key of Object.keys(rustComponentsByJob)) {
   if (!rustToolchainJobUses.has(key)) {
     throw new Error(`no dtolnay/rust-toolchain use found for required job ${key}`);
+  }
+}
+
+const nodeVersion = '26.15.1';
+const setupNodeSha = '8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce';
+const nodeJobs = new Set([
+  'ci.yml:test',
+  'release.yml:package',
+  'release.yml:publish',
+  'security.yml:policy',
+]);
+const setupNodeJobUses = new Map();
+for (const file of files) {
+  const full = path.join(workflowDir, file);
+  const text = fs.readFileSync(full, 'utf8').replace(/\r\n/g, '\n');
+  const lines = text.split('\n');
+  let currentJob = null;
+  for (let index = 0; index < lines.length; index += 1) {
+    const jobMatch = lines[index].match(/^  ([A-Za-z0-9_-]+):\s*$/);
+    if (jobMatch) currentJob = jobMatch[1];
+    const match = lines[index].match(
+      /^(\s*)-\s+uses:\s*actions\/setup-node@([0-9a-f]{40})\b/,
+    );
+    if (!match) continue;
+    if (!currentJob) {
+      throw new Error(`${file}:${index + 1}: actions/setup-node is outside a job`);
+    }
+    const key = `${file}:${currentJob}`;
+    if (!nodeJobs.has(key)) {
+      throw new Error(`${file}:${index + 1}: unexpected actions/setup-node job ${key}`);
+    }
+    if (setupNodeJobUses.has(key)) {
+      throw new Error(`${file}:${index + 1}: duplicate actions/setup-node step in ${key}`);
+    }
+    if (match[2] !== setupNodeSha) {
+      throw new Error(`actions/setup-node must be pinned to ${setupNodeSha}, got ${match[2]}`);
+    }
+    const blockText = stepBlock(lines, index);
+    if (/^\s+node-version-file:/m.test(blockText)) {
+      throw new Error(`${file}:${index + 1}: actions/setup-node must not use node-version-file`);
+    }
+    const versionMatch = blockText.match(/^\s+node-version:\s*['"]?([^'"\s]+)['"]?\s*$/m);
+    if (!versionMatch) {
+      throw new Error(`${file}:${index + 1}: actions/setup-node must pin node-version`);
+    }
+    if (versionMatch[1] !== nodeVersion) {
+      throw new Error(
+        `${file}:${index + 1}: Node.js must be pinned to ${nodeVersion}, got ${versionMatch[1]}`,
+      );
+    }
+    setupNodeJobUses.set(key, 1);
+  }
+  const workflowJobs = readJobs(text);
+  for (const [jobName, jobLines] of workflowJobs) {
+    const section = jobLines.join('\n');
+    if (
+      /\bnode\s+(?:scripts|tests)\//.test(section) &&
+      !section.includes('uses: actions/setup-node@')
+    ) {
+      throw new Error(`${file}: job ${jobName} runs Node scripts without actions/setup-node`);
+    }
+  }
+}
+for (const key of nodeJobs) {
+  if (!setupNodeJobUses.has(key)) {
+    throw new Error(`no pinned actions/setup-node use found for required job ${key}`);
   }
 }
 

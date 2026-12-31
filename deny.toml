@@ -1,6 +1,19 @@
 [graph]
 targets = []
 
+[advisories]
+db-urls = ["https://github.com/rustsec/advisory-db"]
+ignore = []
+
+[bans]
+multiple-versions = "deny"
+wildcards = "deny"
+highlight = "all"
+allow = []
+deny = []
+skip = []
+skip-tree = []
+
 [licenses]
 version = 2
 confidence-threshold = 0.8

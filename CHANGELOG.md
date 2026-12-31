@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.28 — 2026-12-31
+
+### Security
+- Extend cargo-deny from licenses/sources to full `cargo deny --locked check all` (advisories, bans, licenses, sources) in CI and Security; pin full policy in `deny.toml` (RustSec advisory DB URL, empty ignore list, deny duplicate versions/wildcards, explicit license/source allowlists) and enforce command/config in workflow policy tests.
+
 ## 0.3.27 — 2026-12-31
 
 ### Security

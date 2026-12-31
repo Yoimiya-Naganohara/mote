@@ -1,5 +1,7 @@
-// Policy test: every external GitHub Action in .github/workflows must be pinned
-// to an immutable 40-character commit SHA.
+// Policy test for .github/workflows:
+// - every external GitHub Action is pinned to an immutable 40-char commit SHA
+// - workflows declare explicit minimal read-only top-level permissions
+// - every job has an explicit timeout-minutes in the 1..=60 minute range
 const fs = require('node:fs');
 const path = require('node:path');
 
@@ -11,6 +13,7 @@ const files = fs
   .sort();
 
 let pinned = 0;
+let jobs = 0;
 for (const file of files) {
   const full = path.join(workflowDir, file);
   const lines = fs.readFileSync(full, 'utf8').split(/\r?\n/);
@@ -32,6 +35,57 @@ for (const file of files) {
     }
     pinned += 1;
   }
+
+  if (!lines.some((line) => /^permissions:\s*$/.test(line))) {
+    throw new Error(`${file}: missing top-level permissions block`);
+  }
+  if (lines.some((line) => /permissions:\s*(?:write-all|read-all)\b/.test(line))) {
+    throw new Error(`${file}: broad write-all/read-all permissions are not allowed`);
+  }
+
+  let inJobs = false;
+  let currentJob = null;
+  let currentTimeout = null;
+  let fileJobs = 0;
+  const finishJob = () => {
+    if (!currentJob) return;
+    if (currentTimeout === null) {
+      throw new Error(`${file}: job ${currentJob} is missing timeout-minutes`);
+    }
+    if (currentTimeout < 1 || currentTimeout > 60) {
+      throw new Error(`${file}: job ${currentJob} timeout-minutes must be 1..=60`);
+    }
+    jobs += 1;
+    fileJobs += 1;
+  };
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = lines[index];
+    if (!inJobs) {
+      if (/^jobs:\s*$/.test(line)) inJobs = true;
+      continue;
+    }
+    if (/^\S/.test(line)) {
+      finishJob();
+      currentJob = null;
+      inJobs = false;
+      continue;
+    }
+    const jobMatch = line.match(/^  ([A-Za-z0-9_-]+):\s*$/);
+    if (jobMatch) {
+      finishJob();
+      currentJob = jobMatch[1];
+      currentTimeout = null;
+      continue;
+    }
+    if (currentJob) {
+      const timeoutMatch = line.match(/^    timeout-minutes:\s*(\d+)\s*$/);
+      if (timeoutMatch) currentTimeout = Number(timeoutMatch[1]);
+    }
+  }
+  finishJob();
+  if (fileJobs === 0) throw new Error(`${file}: no jobs found`);
 }
+
 if (pinned === 0) throw new Error('no pinned actions found');
-console.log(`WORKFLOW_PINS_TEST_OK (${pinned} action uses)`);
+if (jobs === 0) throw new Error('no jobs found');
+console.log(`WORKFLOW_POLICY_TEST_OK (${pinned} action uses, ${jobs} jobs)`);

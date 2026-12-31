@@ -1,9 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.3.4 — 2026-12-31
 
 ### Security
 - CI adds `cargo audit` and `cargo deny check licenses sources` supply-chain jobs using pinned actions; `deny.toml` defines the crate license/source allowlist and README documents local usage.
+- CI and Release workflows declare explicit minimal top-level permissions and per-job timeouts; `tests/workflow-pins.js` enforces action SHA pinning, explicit permissions and bounded job timeouts.
 
 ## 0.3.3 — 2026-12-31
 

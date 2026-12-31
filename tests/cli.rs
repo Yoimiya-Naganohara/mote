@@ -711,7 +711,7 @@ fn protocol_types_are_generated_from_schema() {
 }
 
 #[test]
-fn workflow_actions_are_pinned_to_commit_shas() {
+fn workflow_policy_is_enforced() {
     if !node_available() {
         return;
     }

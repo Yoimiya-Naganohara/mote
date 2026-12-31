@@ -37,7 +37,12 @@ rl.on('line', (line) => {
     if (log) fs.appendFileSync(log, text + '\n');
     if (text === 'crash') process.exit(1);
     calls += 1;
-    if (text === 'fail') {
+    if (text === 'progress') {
+      if (m.params._meta && m.params._meta.progressToken) {
+        process.stdout.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/progress', params: { progressToken: m.params._meta.progressToken, progress: 1, total: 2, message: 'halfway' } }) + '\n');
+      }
+      reply({ content: [{ type: 'text', text: `progress-done:calls=${calls}` }] });
+    } else if (text === 'fail') {
       reply({ isError: true, content: [{ type: 'text', text: 'tool exploded' }] });
     } else if (text === 'bad') {
       process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: m.id, error: { code: -32602, message: 'bad args' } }) + '\n');
@@ -111,6 +116,15 @@ fn mcp_pool_reuses_sessions_and_reconnects_after_failure() {
     let called = fs::read_to_string(&log).expect("calls log");
     let called: Vec<&str> = called.lines().collect();
     assert_eq!(called, vec!["one", "two", "fail", "three", "bad", "four"]);
+
+    let mut progress = Vec::new();
+    let progressed = pool
+        .call_tool_with_progress(&tools[0], &json!({ "text": "progress" }), &mut |text| {
+            progress.push(text.to_owned());
+        })
+        .expect("progress call");
+    assert_eq!(progressed, "progress-done:calls=7");
+    assert_eq!(progress, vec![String::from("halfway")]);
 
     let failed = pool.call_tool(&tools[0], &json!({ "text": "crash" }));
     assert!(failed.is_err(), "crash should fail: {failed:?}");

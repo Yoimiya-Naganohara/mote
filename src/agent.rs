@@ -723,7 +723,7 @@ impl Agent {
                     .mcp_pool
                     .read()
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
-                return match pool.call_tool(&tool, arguments) {
+                return match pool.call_tool_with_progress(&tool, arguments, on_progress) {
                     Ok(text) => text,
                     Err(error) => format!("tool error: {error}"),
                 };

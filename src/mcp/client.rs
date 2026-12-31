@@ -121,6 +121,7 @@ impl McpSession {
                     "capabilities": {},
                     "clientInfo": { "name": "mote", "version": env!("CARGO_PKG_VERSION") }
                 }),
+                None,
             )
             .map_err(McpError::message)?;
         session
@@ -139,12 +140,25 @@ impl McpSession {
         })
     }
 
-    fn request(&mut self, method: &str, params: Value) -> Result<Value, McpError> {
+    fn request(
+        &mut self,
+        method: &str,
+        mut params: Value,
+        mut on_progress: Option<&mut dyn FnMut(&str)>,
+    ) -> Result<Value, McpError> {
         let timeout =
             Duration::from_millis(self.server.timeout_ms.unwrap_or(DEFAULT_TIMEOUT_MS).max(1));
         let deadline = Instant::now() + timeout;
         let id = self.next_id;
         self.next_id += 1;
+        if on_progress.is_some()
+            && let Some(object) = params.as_object_mut()
+        {
+            object.insert(
+                String::from("_meta"),
+                json!({ "progressToken": format!("mote-{id}") }),
+            );
+        }
         let message = json!({
             "jsonrpc": "2.0",
             "id": id,
@@ -187,6 +201,14 @@ impl McpSession {
             let Ok(value) = serde_json::from_str::<Value>(&line) else {
                 continue;
             };
+            if value.get("method").and_then(Value::as_str) == Some("notifications/progress") {
+                if let Some(callback) = on_progress.as_mut()
+                    && let Some(text) = progress_text(value.get("params"))
+                {
+                    (**callback)(&text);
+                }
+                continue;
+            }
             if value.get("id").and_then(Value::as_u64) == Some(id) {
                 if let Some(error) = value.get("error") {
                     let code = error.get("code").and_then(Value::as_i64).unwrap_or(0);
@@ -227,7 +249,7 @@ impl McpSession {
                 Some(cursor) => json!({ "cursor": cursor }),
                 None => json!({}),
             };
-            let result = self.request("tools/list", params)?;
+            let result = self.request("tools/list", params, None)?;
             if let Some(list) = result.get("tools").and_then(Value::as_array) {
                 tools.extend(list.iter().cloned());
             }
@@ -243,10 +265,16 @@ impl McpSession {
         Ok(tools)
     }
 
-    pub(super) fn call_tool(&mut self, name: &str, arguments: &Value) -> Result<String, McpError> {
+    pub(super) fn call_tool(
+        &mut self,
+        name: &str,
+        arguments: &Value,
+        on_progress: &mut dyn FnMut(&str),
+    ) -> Result<String, McpError> {
         let result = self.request(
             "tools/call",
             json!({ "name": name, "arguments": arguments }),
+            Some(on_progress),
         )?;
         let text = content_text(&result);
         if result.get("isError").and_then(Value::as_bool) == Some(true) {
@@ -259,6 +287,33 @@ impl McpSession {
         } else {
             Ok(text)
         }
+    }
+}
+
+fn progress_text(params: Option<&Value>) -> Option<String> {
+    let params = params?;
+    if let Some(message) = params
+        .get("message")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|message| !message.is_empty())
+    {
+        return Some(message.to_owned());
+    }
+    let progress = params.get("progress")?;
+    let progress = match progress {
+        Value::String(text) => text.clone(),
+        other => other.to_string(),
+    };
+    match params.get("total") {
+        Some(total) => {
+            let total = match total {
+                Value::String(text) => text.clone(),
+                other => other.to_string(),
+            };
+            Some(format!("{progress}/{total}"))
+        }
+        None => Some(progress),
     }
 }
 

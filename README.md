@@ -174,7 +174,7 @@ Each hook gets sanitized environment plus `MOTE_HOME` and `MOTE_SESSION`; `timeo
 
 ## MCP
 
-Configure `mcp_servers` in `config.json`. On startup the agent handshakes each server, lists its tools, and registers them as `mcp__<server>__<tool>`. Sessions are kept alive per server and reused across calls (a failed request evicts the session and reconnects once); processes are killed when the agent exits. Missing/failed servers print a warning and do not block the agent; `reload` in `serve` re-discovers tools.
+Configure `mcp_servers` in `config.json`. On startup the agent handshakes each server, lists its tools, and registers them as `mcp__<server>__<tool>`. Sessions are kept alive per server and reused across calls (a transport failure evicts the session and reconnects once; server-reported tool/JSON-RPC errors do not replay the call); processes are killed when the agent exits. `notifications/progress` messages from `tools/call` surface as `AgentEvent::ToolProgress` / serve `tool_progress` events. Missing/failed servers print a warning and do not block the agent; `reload` in `serve` re-discovers tools.
 
 ## Background jobs
 

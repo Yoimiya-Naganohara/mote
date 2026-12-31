@@ -163,10 +163,21 @@ impl McpPool {
     }
 
     pub fn call_tool(&self, registered: &McpTool, arguments: &Value) -> Result<String, String> {
+        self.call_tool_with_progress(registered, arguments, &mut |_| {})
+    }
+
+    pub fn call_tool_with_progress(
+        &self,
+        registered: &McpTool,
+        arguments: &Value,
+        on_progress: &mut dyn FnMut(&str),
+    ) -> Result<String, String> {
         let server = self
             .server(&registered.server)
             .ok_or_else(|| format!("MCP server `{}` is not configured", registered.server))?;
         let remote = registered.remote_name.clone();
-        self.with_session(server, |session| session.call_tool(&remote, arguments))
+        self.with_session(server, |session| {
+            session.call_tool(&remote, arguments, on_progress)
+        })
     }
 }

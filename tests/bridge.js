@@ -41,16 +41,6 @@ fs.writeFileSync(
   }),
 );
 
-const listen = () =>
-  new Promise((resolve, reject) => {
-    const server = require('node:http').createServer();
-    server.listen(0, '127.0.0.1', () => {
-      const port = server.address().port;
-      server.close(() => resolve(port));
-    });
-    server.on('error', reject);
-  });
-
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 async function readStream(response, predicate, timeoutMs = 15000) {
@@ -76,8 +66,7 @@ async function readStream(response, predicate, timeoutMs = 15000) {
 }
 
 async function main() {
-  const port = await listen();
-  const bridge = spawn(process.execPath, ['examples/http-bridge.js', String(port)], {
+  const bridge = spawn(process.execPath, ['examples/http-bridge.js', '0'], {
     cwd: repo,
     env: {
       ...process.env,
@@ -89,14 +78,19 @@ async function main() {
     stdio: ['ignore', 'pipe', 'inherit'],
   });
   let ready = false;
+  let base = '';
   bridge.stdout.on('data', (chunk) => {
-    if (String(chunk).includes('listening')) ready = true;
+    const text = String(chunk);
+    const match = text.match(/listening on (http:\/\/127\.0\.0\.1:\d+)/);
+    if (match) {
+      base = match[1];
+      ready = true;
+    }
   });
   try {
     for (let i = 0; i < 150 && !ready; i += 1) await sleep(100);
-    if (!ready) throw new Error('bridge did not start');
+    if (!ready || !base) throw new Error('bridge did not start');
 
-    const base = `http://127.0.0.1:${port}`;
     const auth = { authorization: `Bearer ${token}` };
 
     const health = await fetch(`${base}/health`);
@@ -129,7 +123,7 @@ async function main() {
     const decoder = new TextDecoder();
     let slowText = '';
     const deadline = Date.now() + 15000;
-    while (Date.now() < deadline && !slowText.includes(': ping')) {
+    while (Date.now() < deadline && !(slowText.includes(': ping') && slowText.includes('tick'))) {
       const result = await reader.read();
       if (result.done) break;
       slowText += decoder.decode(result.value, { stream: true });

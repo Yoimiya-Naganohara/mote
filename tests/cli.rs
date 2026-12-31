@@ -660,6 +660,24 @@ fn anthropic_provider_adapter_works_end_to_end() {
 }
 
 #[test]
+fn release_installer_script_works() {
+    if !node_available() {
+        return;
+    }
+    let script = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("install-script.js");
+    let status = Command::new("node")
+        .arg(&script)
+        .status()
+        .expect("run release installer test");
+    assert!(
+        status.success(),
+        "release installer test failed: {status:?}"
+    );
+}
+
+#[test]
 fn extension_installer_works() {
     if !node_available() {
         return;

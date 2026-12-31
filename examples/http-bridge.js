@@ -277,7 +277,9 @@ const server = http.createServer(async (req, res) => {
 });
 
 server.listen(port, '127.0.0.1', () => {
-  console.log(`mote http bridge listening on http://127.0.0.1:${port}`);
+  const address = server.address();
+  const boundPort = address && typeof address === 'object' ? address.port : port;
+  console.log(`mote http bridge listening on http://127.0.0.1:${boundPort}`);
 });
 
 function shutdown() {

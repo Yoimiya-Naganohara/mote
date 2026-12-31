@@ -152,7 +152,7 @@ node scripts/generate-protocol-types.js --check
 
 ### HTTP bridge example
 
-`node examples/http-bridge.js [port]` wraps a local `mote serve` child process with a small HTTP/SSE adapter (default `127.0.0.1:8787`):
+`node examples/http-bridge.js [port]` wraps a local `mote serve` child process with a small HTTP/SSE adapter (default `127.0.0.1:8787`; use port `0` for an ephemeral port, printed as the bound URL on startup):
 
 - `GET /health`, `GET /tools`, `GET /sessions`
 - `POST /inspect` with `{session, prompt}`
@@ -268,6 +268,16 @@ pwsh scripts/package.ps1       # Windows
 ```
 
 Pushing a `v*` tag runs the Release workflow: it builds and packages on Ubuntu, Windows and macOS, verifies every SHA-256 checksum, and publishes the archives as GitHub Release assets.
+
+Install a published release binary into `<home>/bin` (`~/.mote/bin`), verifying the release SHA-256 automatically:
+
+```sh
+node scripts/install.js                       # latest GitHub release
+node scripts/install.js --version v0.2.0      # specific tag
+node scripts/install.js --dir ./bin --force   # custom directory / overwrite
+```
+
+Supported targets: Windows x64 (`.zip`), Linux x64 (`.tar.gz`), macOS arm64/x64 (`.tar.gz`). `--repo`, `--api-base` and `--download-base` (or env `MOTE_REPO`, `MOTE_API_BASE`, `MOTE_DOWNLOAD_BASE`) override GitHub endpoints.
 
 ## Scope / next steps
 

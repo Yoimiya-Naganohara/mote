@@ -105,4 +105,24 @@ elif command -v shasum >/dev/null 2>&1; then
   (cd "$dist" && shasum -a 256 "$archive" > "${archive}.sha256")
 fi
 rm -rf "$stage"
+if [ "$is_macos_target" = true ]; then
+  if [ "$target" = "$host" ] && [ "$(uname -s)" = "Darwin" ]; then
+    smoke_dir="$work_dir/macos-smoke"
+    mkdir -p "$smoke_dir"
+    tar -xzf "$dist/$archive" -C "$smoke_dir"
+    smoke_bin="$smoke_dir/$(basename "$stage")/mote"
+    if [ ! -x "$smoke_bin" ]; then
+      echo "error: macOS smoke test binary missing or not executable: $smoke_bin" >&2
+      exit 1
+    fi
+    smoke_version="$("$smoke_bin" --version)"
+    if [ "$smoke_version" != "mote $version" ]; then
+      echo "error: macOS smoke test version mismatch: $smoke_version" >&2
+      exit 1
+    fi
+    echo "smoke test (macOS $target): $smoke_version"
+  elif [ "$target" != "$host" ]; then
+    echo "smoke test (macOS $target): skipped (cross-compiled target)"
+  fi
+fi
 echo "packaged: $dist/$archive"

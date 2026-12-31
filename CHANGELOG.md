@@ -1,9 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.3.8 — 2026-12-31
 
 ### Security
 - Add a scheduled weekly Security workflow (Monday 06:00 UTC plus `workflow_dispatch`) running `cargo audit`, `cargo deny check licenses sources`, and the workflow policy test with pinned actions, explicit permissions and job timeouts.
+- macOS packaging now extracts the host-architecture `.tar.gz` archive in the package job and executes the packaged `mote --version`, requiring output `mote <version>` before artifact upload; cross-compiled macOS targets report skipped (validated by the publish smoke test).
 
 ## 0.3.7 — 2026-12-31
 

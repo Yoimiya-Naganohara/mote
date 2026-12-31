@@ -10,6 +10,9 @@
     { "$ref": "#/$defs/list_sessions_request" },
     { "$ref": "#/$defs/list_tools_request" },
     { "$ref": "#/$defs/inspect_request" },
+    { "$ref": "#/$defs/rename_request" },
+    { "$ref": "#/$defs/delete_request" },
+    { "$ref": "#/$defs/export_request" },
     { "$ref": "#/$defs/mount_request" },
     { "$ref": "#/$defs/unmount_request" },
     { "$ref": "#/$defs/reload_request" },
@@ -22,6 +25,9 @@
     { "$ref": "#/$defs/done_response" },
     { "$ref": "#/$defs/tools_response" },
     { "$ref": "#/$defs/sessions_response" },
+    { "$ref": "#/$defs/renamed_response" },
+    { "$ref": "#/$defs/deleted_response" },
+    { "$ref": "#/$defs/export_response" },
     { "$ref": "#/$defs/context_response" },
     { "$ref": "#/$defs/reloaded_response" },
     { "$ref": "#/$defs/error_response" }
@@ -79,6 +85,35 @@
         "id": {},
         "session": { "type": "string" },
         "prompt": { "type": "string" }
+      }
+    },
+    "rename_request": {
+      "type": "object",
+      "required": ["type", "session"],
+      "properties": {
+        "type": { "const": "rename" },
+        "id": {},
+        "session": { "type": "string" },
+        "title": { "type": "string" },
+        "new_session": { "type": "string" }
+      }
+    },
+    "delete_request": {
+      "type": "object",
+      "required": ["type", "session"],
+      "properties": {
+        "type": { "const": "delete" },
+        "id": {},
+        "session": { "type": "string" }
+      }
+    },
+    "export_request": {
+      "type": "object",
+      "required": ["type", "session"],
+      "properties": {
+        "type": { "const": "export" },
+        "id": {},
+        "session": { "type": "string" }
       }
     },
     "mount_request": {
@@ -201,7 +236,52 @@
       "properties": {
         "type": { "const": "sessions" },
         "id": {},
-        "sessions": { "type": "array", "items": { "type": "string" } }
+        "sessions": { "type": "array", "items": { "type": "string" } },
+        "details": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id", "updated_at", "message_count"],
+            "properties": {
+              "id": { "type": "string" },
+              "title": { "type": ["string", "null"] },
+              "updated_at": { "type": "integer" },
+              "message_count": { "type": "integer" }
+            }
+          }
+        }
+      }
+    },
+    "renamed_response": {
+      "type": "object",
+      "required": ["type", "session"],
+      "properties": {
+        "type": { "const": "renamed" },
+        "id": {},
+        "session": { "type": "string" },
+        "title": { "type": ["string", "null"] }
+      }
+    },
+    "deleted_response": {
+      "type": "object",
+      "required": ["type", "session"],
+      "properties": {
+        "type": { "const": "deleted" },
+        "id": {},
+        "session": { "type": "string" }
+      }
+    },
+    "export_response": {
+      "type": "object",
+      "required": ["type", "session", "message_count", "messages"],
+      "properties": {
+        "type": { "const": "export" },
+        "id": {},
+        "session": { "type": "string" },
+        "title": { "type": ["string", "null"] },
+        "updated_at": { "type": "integer" },
+        "message_count": { "type": "integer" },
+        "messages": { "type": "array", "items": { "type": "object" } }
       }
     },
     "context_response": {

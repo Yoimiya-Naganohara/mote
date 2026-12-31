@@ -102,17 +102,23 @@ mote job '{"operation":"start","command":"echo hi"}'
 {"type":"list_sessions","id":5}
 {"type":"list_tools","id":6}
 {"type":"inspect","id":7,"session":"demo"}
-{"type":"mount","id":8,"dir":"D:/my-tools"}
-{"type":"unmount","id":9,"dir":"D:/my-tools"}
-{"type":"reload","id":10}
+{"type":"rename","id":8,"session":"demo","title":"My chat"}
+{"type":"rename","id":9,"session":"demo","new_session":"renamed-demo"}
+{"type":"delete","id":10,"session":"renamed-demo"}
+{"type":"export","id":11,"session":"demo"}
+{"type":"mount","id":12,"dir":"D:/my-tools"}
+{"type":"unmount","id":13,"dir":"D:/my-tools"}
+{"type":"reload","id":14}
 ```
 
 `hello` (or `ping`) returns protocol metadata:
 ```json
-{"type":"hello","id":1,"protocol":1,"version":"0.1.0","capabilities":["send","hello","cancel","list_sessions","list_tools","inspect","mount","unmount","reload"]}
+{"type":"hello","id":1,"protocol":1,"version":"0.2.0","capabilities":["send","hello","cancel","list_sessions","list_tools","inspect","rename","delete","export","mount","unmount","reload"]}
 ```
 
-For `send`, events are `text_delta`, `tool_call`, `tool_progress`, `tool_result`, then `done` or `error`, each carrying the request `id` and `session`. `cancel` matches an in-flight or queued send by `target` (the send request's `id`) and/or `session`; it replies with `{"type":"cancelled","id":...,"count":N}` and the aborted send ends with an `error` whose `message` is `"cancelled"` and `cancelled: true`. Cancellation is cooperative: provider streams check between chunks, process/persistent/MCP tools terminate, and a transcript interrupted mid-tool still records cancelled tool results so the next turn stays valid. Management requests reply with `tools`, `sessions`, `context`, `reloaded` or `error`. Protocol version is currently `1`. The machine-readable v1 schema is in `docs/serve-protocol.schema.json`.
+For `send`, events are `text_delta`, `tool_call`, `tool_progress`, `tool_result`, then `done` or `error`, each carrying the request `id` and `session`. `cancel` matches an in-flight or queued send by `target` (the send request's `id`) and/or `session`; it replies with `{"type":"cancelled","id":...,"count":N}` and the aborted send ends with an `error` whose `message` is `"cancelled"` and `cancelled: true`. Cancellation is cooperative: provider streams check between chunks, process/persistent/MCP tools terminate, and a transcript interrupted mid-tool still records cancelled tool results so the next turn stays valid.
+
+`list_sessions` keeps the legacy `sessions: [id]` array and adds `details: [{id,title,updated_at,message_count}]` (title falls back to the first user message when unset). `rename` can update `title` and/or move the session file to `new_session`; `delete` removes the session and metadata; `export` returns `{type:"export", session, title, updated_at, message_count, messages}`. Management requests reply with `tools`, `sessions`, `context`, `renamed`, `deleted`, `export`, `reloaded` or `error`. Protocol version is currently `1`; the machine-readable v1 schema is in `docs/serve-protocol.schema.json`.
 
 ### HTTP bridge example
 
@@ -121,9 +127,12 @@ For `send`, events are `text_delta`, `tool_call`, `tool_progress`, `tool_result`
 - `GET /health`, `GET /tools`, `GET /sessions`
 - `POST /inspect` with `{session, prompt}`
 - `POST /cancel` with `{target?, session?}`
+- `POST /sessions/rename` with `{session, title?, new_session?}`
+- `POST /sessions/delete` with `{session}`
+- `POST /sessions/export` with `{session}`
 - `POST /send` with `{session, text}` → `text/event-stream` forwarding `tool_call`, `tool_progress`, `tool_result`, `text_delta`, `done` / `error`
 
-It is a local example; add authentication/TLS at a reverse proxy before exposing it beyond localhost.
+Environment: `MOTE_BRIDGE_TOKEN` (optional bearer token required for all endpoints except `/health`), `MOTE_BRIDGE_HEARTBEAT_MS` (SSE keep-alive comment interval, default `15000`, `0` disables), `MOTE_BIN` (override binary path). Client disconnects cancel the corresponding turn; this is a local example, so add authentication/TLS at a reverse proxy before exposing it beyond localhost.
 
 ## Dynamic mounting
 

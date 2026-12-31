@@ -10,6 +10,21 @@ use serde::{Deserialize, Serialize};
 const SESSION_CACHE_LIMIT: usize = 128;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SessionSummary {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    pub updated_at: u64,
+    pub message_count: usize,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+struct SessionMeta {
+    #[serde(default)]
+    title: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ToolCall {
     pub id: String,
     pub name: String,
@@ -112,6 +127,11 @@ impl SessionStore {
     pub fn path(&self, session: &str) -> Result<PathBuf, String> {
         Self::validate_id(session)?;
         Ok(self.dir.join(format!("{session}.jsonl")))
+    }
+
+    fn meta_path(&self, session: &str) -> Result<PathBuf, String> {
+        Self::validate_id(session)?;
+        Ok(self.dir.join(format!("{session}.meta.json")))
     }
 
     pub fn load(&self, session: &str) -> Result<Vec<StoredMessage>, String> {
@@ -231,6 +251,151 @@ impl SessionStore {
         ids.sort();
         Ok(ids)
     }
+
+    pub fn title(&self, session: &str) -> Result<Option<String>, String> {
+        let path = self.meta_path(session)?;
+        if !path.is_file() {
+            return Ok(None);
+        }
+        let text = fs::read_to_string(&path)
+            .map_err(|error| format!("read {}: {error}", path.display()))?;
+        let meta: SessionMeta = serde_json::from_str(&text)
+            .map_err(|error| format!("parse {}: {error}", path.display()))?;
+        Ok(meta
+            .title
+            .map(|title| title.trim().to_owned())
+            .filter(|title| !title.is_empty()))
+    }
+
+    pub fn set_title(&self, session: &str, title: &str) -> Result<(), String> {
+        let path = self.path(session)?;
+        if !path.is_file() {
+            return Err(format!("session `{session}` not found"));
+        }
+        let title = title.trim();
+        if title.is_empty() {
+            return Err(String::from("title must not be empty"));
+        }
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|error| format!("create {}: {error}", parent.display()))?;
+        }
+        let meta_path = self.meta_path(session)?;
+        let meta = SessionMeta {
+            title: Some(title.to_owned()),
+        };
+        let text = serde_json::to_string(&meta)
+            .map_err(|error| format!("encode session meta: {error}"))?;
+        fs::write(&meta_path, text)
+            .map_err(|error| format!("write {}: {error}", meta_path.display()))
+    }
+
+    pub fn rename_id(&self, session: &str, new_session: &str) -> Result<(), String> {
+        let old_path = self.path(session)?;
+        let new_path = self.path(new_session)?;
+        if !old_path.is_file() {
+            return Err(format!("session `{session}` not found"));
+        }
+        if new_path.is_file() {
+            return Err(format!("session `{new_session}` already exists"));
+        }
+        fs::rename(&old_path, &new_path)
+            .map_err(|error| format!("rename {}: {error}", old_path.display()))?;
+        let old_meta = self.meta_path(session)?;
+        let new_meta = self.meta_path(new_session)?;
+        if old_meta.is_file() {
+            fs::rename(&old_meta, &new_meta)
+                .map_err(|error| format!("rename {}: {error}", old_meta.display()))?;
+        }
+        let mut cache = self
+            .cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        cache.remove(session);
+        cache.remove(new_session);
+        Ok(())
+    }
+
+    pub fn delete(&self, session: &str) -> Result<bool, String> {
+        let path = self.path(session)?;
+        let existed = path.is_file();
+        if existed {
+            fs::remove_file(&path)
+                .map_err(|error| format!("delete {}: {error}", path.display()))?;
+        }
+        let meta = self.meta_path(session)?;
+        if meta.is_file() {
+            let _ = fs::remove_file(&meta);
+        }
+        let mut cache = self
+            .cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        cache.remove(session);
+        Ok(existed)
+    }
+
+    pub fn summary(&self, session: &str) -> Result<SessionSummary, String> {
+        let path = self.path(session)?;
+        if !path.is_file() {
+            return Err(format!("session `{session}` not found"));
+        }
+        let messages = self.load(session)?;
+        let updated_at = messages
+            .iter()
+            .map(|message| message.at)
+            .max()
+            .unwrap_or_else(|| file_updated_ms(&path));
+        let title = self
+            .title(session)?
+            .or_else(|| default_session_title(&messages));
+        Ok(SessionSummary {
+            id: session.to_owned(),
+            title,
+            updated_at,
+            message_count: messages.len(),
+        })
+    }
+
+    pub fn list_details(&self) -> Result<Vec<SessionSummary>, String> {
+        let mut details = Vec::new();
+        for id in self.list()? {
+            details.push(self.summary(&id)?);
+        }
+        details.sort_by(|a, b| {
+            b.updated_at
+                .cmp(&a.updated_at)
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        Ok(details)
+    }
+}
+
+fn default_session_title(messages: &[StoredMessage]) -> Option<String> {
+    messages
+        .iter()
+        .find(|message| message.role == "user")
+        .and_then(|message| message.content.as_deref())
+        .map(|text| {
+            let line = text.lines().next().unwrap_or_default().trim();
+            if line.chars().count() > 60 {
+                let mut title: String = line.chars().take(60).collect();
+                title.push('…');
+                title
+            } else {
+                line.to_owned()
+            }
+        })
+        .filter(|title| !title.is_empty())
+}
+
+fn file_updated_ms(path: &Path) -> u64 {
+    fs::metadata(path)
+        .and_then(|meta| meta.modified())
+        .ok()
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|duration| duration.as_millis() as u64)
+        .unwrap_or(0)
 }
 
 #[cfg(test)]
@@ -298,6 +463,50 @@ mod tests {
         let messages = store.load("s0").unwrap();
         assert_eq!(messages.len(), 1);
         assert_eq!(messages[0].content.as_deref(), Some("hi"));
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn session_title_rename_delete_and_details_roundtrip() {
+        let home = std::env::temp_dir().join(format!("mote-store-manage-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&home);
+        let store = SessionStore::new(&home);
+        store
+            .append("s1", &StoredMessage::user("hello world"))
+            .unwrap();
+        store
+            .append(
+                "s1",
+                &StoredMessage::assistant(Some(String::from("answer")), Vec::new()),
+            )
+            .unwrap();
+        let details = store.list_details().unwrap();
+        assert_eq!(details.len(), 1);
+        assert_eq!(details[0].id, "s1");
+        assert_eq!(details[0].title.as_deref(), Some("hello world"));
+        assert_eq!(details[0].message_count, 2);
+        assert!(details[0].updated_at > 0);
+
+        store.set_title("s1", "  Custom title  ").unwrap();
+        assert_eq!(store.title("s1").unwrap().as_deref(), Some("Custom title"));
+        assert_eq!(
+            store.summary("s1").unwrap().title.as_deref(),
+            Some("Custom title")
+        );
+        assert!(store.set_title("s1", "   ").is_err());
+        assert!(store.set_title("missing", "x").is_err());
+
+        store.rename_id("s1", "s2").unwrap();
+        assert!(store.load("s1").unwrap().is_empty());
+        assert_eq!(store.list().unwrap(), vec![String::from("s2")]);
+        assert_eq!(store.title("s2").unwrap().as_deref(), Some("Custom title"));
+        assert!(store.rename_id("s2", "s2").is_err());
+        assert!(store.rename_id("missing", "x").is_err());
+
+        assert!(store.delete("s2").unwrap());
+        assert!(!store.delete("s2").unwrap());
+        assert!(store.list().unwrap().is_empty());
+        assert!(store.title("s2").unwrap().is_none());
         let _ = fs::remove_dir_all(&home);
     }
 

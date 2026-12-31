@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Minimal local HTTP/SSE bridge in front of `mote serve`.
 // Usage: node examples/http-bridge.js [port]
-// Endpoints: GET /health, GET /tools, GET /sessions, POST /inspect, POST /send, POST /cancel
+// Endpoints: GET /health, GET /tools, GET /sessions,
+// POST /inspect, /send, /cancel, /sessions/rename, /sessions/delete, /sessions/export
 // Local example only; add authentication/reverse-proxy controls before exposing remotely.
 
 const http = require('node:http');
@@ -19,6 +20,8 @@ const exe =
     process.platform === 'win32' ? 'mote.exe' : 'mote',
   );
 const port = Number(process.argv[2] || process.env.MOTE_BRIDGE_PORT || 8787);
+const token = process.env.MOTE_BRIDGE_TOKEN || '';
+const heartbeatMs = Number(process.env.MOTE_BRIDGE_HEARTBEAT_MS || 15000);
 
 if (!fs.existsSync(exe)) {
   console.error(`mote binary not found: ${exe}\nrun: cargo build --release`);
@@ -68,7 +71,7 @@ child.stdout.on('data', (chunk) => {
     }
     pending.delete(message.id);
     if (message.type === 'error') {
-      if (entry.onError) entry.onError(message.message || 'mote error');
+      if (entry.onError) entry.onError(message.message || 'mote error', message);
     } else if (entry.onDone) {
       entry.onDone(message);
     }
@@ -117,6 +120,11 @@ function readJsonBody(req) {
   });
 }
 
+function authorized(req) {
+  if (!token) return true;
+  return (req.headers.authorization || '') === `Bearer ${token}`;
+}
+
 function sendJson(res, status, value) {
   const body = JSON.stringify(value);
   res.writeHead(status, {
@@ -129,6 +137,10 @@ function sendJson(res, status, value) {
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url || '/', 'http://127.0.0.1');
   try {
+    if (url.pathname !== '/health' && !authorized(req)) {
+      sendJson(res, 401, { error: 'unauthorized' });
+      return;
+    }
     if (req.method === 'GET' && url.pathname === '/health') {
       sendJson(res, 200, { ok: true });
       return;
@@ -140,7 +152,36 @@ const server = http.createServer(async (req, res) => {
     }
     if (req.method === 'GET' && url.pathname === '/sessions') {
       const response = await requestOnce({ type: 'list_sessions' });
-      sendJson(res, 200, { sessions: response.sessions || [] });
+      sendJson(res, 200, {
+        sessions: response.sessions || [],
+        details: response.details || [],
+      });
+      return;
+    }
+    if (req.method === 'POST' && url.pathname === '/sessions/rename') {
+      const body = await readJsonBody(req);
+      const payload = { type: 'rename' };
+      if (typeof body.session === 'string') payload.session = body.session;
+      if (typeof body.title === 'string') payload.title = body.title;
+      if (typeof body.new_session === 'string') payload.new_session = body.new_session;
+      const response = await requestOnce(payload);
+      sendJson(res, 200, response);
+      return;
+    }
+    if (req.method === 'POST' && url.pathname === '/sessions/delete') {
+      const body = await readJsonBody(req);
+      const payload = { type: 'delete' };
+      if (typeof body.session === 'string') payload.session = body.session;
+      const response = await requestOnce(payload);
+      sendJson(res, 200, response);
+      return;
+    }
+    if (req.method === 'POST' && url.pathname === '/sessions/export') {
+      const body = await readJsonBody(req);
+      const payload = { type: 'export' };
+      if (typeof body.session === 'string') payload.session = body.session;
+      const response = await requestOnce(payload);
+      sendJson(res, 200, response);
       return;
     }
     if (req.method === 'POST' && url.pathname === '/cancel') {
@@ -182,20 +223,46 @@ const server = http.createServer(async (req, res) => {
         connection: 'keep-alive',
       });
       res.write(': connected\n\n');
-      sendToMote(
+      let finished = false;
+      let sendId;
+      const heartbeat =
+        heartbeatMs > 0
+          ? setInterval(() => {
+              if (!finished) res.write(': ping\n\n');
+            }, heartbeatMs)
+          : null;
+      const cleanup = () => {
+        if (heartbeat) clearInterval(heartbeat);
+      };
+      res.on('close', () => {
+        cleanup();
+        if (!finished && sendId !== undefined) {
+          sendToMote(
+            { type: 'cancel', target: sendId },
+            { onDone: () => {}, onError: () => {} },
+          );
+        }
+      });
+      sendId = sendToMote(
         { type: 'send', session, text },
         {
           onEvent: (event) => {
             res.write(`event: ${event.event || 'event'}\ndata: ${JSON.stringify(event)}\n\n`);
           },
           onDone: (message) => {
+            finished = true;
+            cleanup();
             res.write(`event: done\ndata: ${JSON.stringify(message)}\n\n`);
             res.end();
           },
-          onError: (message) => {
-            res.write(
-              `event: error\ndata: ${JSON.stringify({ type: 'error', message })}\n\n`,
-            );
+          onError: (message, raw) => {
+            finished = true;
+            cleanup();
+            const payload =
+              raw && raw.cancelled
+                ? { ...raw }
+                : { type: 'error', message };
+            res.write(`event: error\ndata: ${JSON.stringify(payload)}\n\n`);
             res.end();
           },
         },

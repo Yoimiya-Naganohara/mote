@@ -1,0 +1,30 @@
+# Changelog
+
+## 0.2.0 — 2026-12-31
+
+### Added
+- `serve` protocol v1 metadata via `hello`/`ping`, machine-readable schema (`docs/serve-protocol.schema.json`).
+- Multi-session concurrency in `serve`: different sessions run in parallel, same-session turns run in FIFO order.
+- Cooperative turn cancellation (`cancel` request by `target` / `session`) across providers, process tools, persistent workers, MCP calls and `job wait`; cancelled tool transcripts remain valid.
+- Tool progress events (`AgentEvent::ToolProgress`, serve `tool_progress`): persistent worker NDJSON `{"progress": ...}` lines and MCP `notifications/progress`.
+- Session management: titles, `rename` (title and/or session id), `delete`, `export`, and `list_sessions.details` with `updated_at`/`message_count`.
+- Local HTTP/SSE bridge example (`examples/http-bridge.js`): `/health`, `/tools`, `/sessions`, `/inspect`, `/send`, `/cancel`, session rename/delete/export; optional bearer token, SSE heartbeat, disconnect cancellation.
+- Persistent worker pool capped at 64 with LRU idle eviction and configurable idle reaping (`MOTE_WORKER_IDLE_MS`).
+- Bounded session cache and bounded process output drain after child exit.
+- Local benchmark script (`scripts/bench.js`), CI workflow (Ubuntu + Windows) and coverage job.
+- Project renamed to `mote` (crate/binary, `MOTE_*` env vars, `~/.mote`), with compatibility fallbacks for `TINY_AGENT_*` and `~/.tiny-agent`.
+
+### Fixed
+- Job runner startup race that could spawn duplicate detached runners.
+- MCP tool/JSON-RPC errors no longer trigger reconnect/replay.
+- HTTP/process provider timeouts can be disabled with `0`.
+- `serve` `list_sessions` errors return JSON errors instead of exiting the process.
+- Flaky descendant-held pipe timing tests replaced with deterministic platform checks.
+
+### Changed
+- `run_process` waits at most one second for pipe EOF after the main child exits.
+- `serve` handles different sessions concurrently and isolates turn panics per session.
+
+## 0.1.0
+
+- Initial core: Rust single binary, JSONL sessions, OpenAI-compatible HTTP and external process providers, manifest tools, persistent workers, hooks, artifacts, MCP pool, detached background jobs, CLI and JSONL `serve` protocol.

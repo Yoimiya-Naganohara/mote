@@ -102,6 +102,16 @@ fn echo_manifest(extensions: &Path) {
     .unwrap();
 }
 
+fn node_available() -> bool {
+    Command::new("node")
+        .arg("--version")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|status| status.success())
+        .unwrap_or(false)
+}
+
 fn write_line(stdin: &mut impl Write, line: &str) {
     writeln!(stdin, "{line}").expect("write request");
     stdin.flush().expect("flush");
@@ -408,6 +418,13 @@ fn serve_handles_send_mount_unmount_and_list_sessions() {
             .iter()
             .any(|session| session == "sv")
     );
+    let details = sessions["details"].as_array().unwrap();
+    let sv_detail = details
+        .iter()
+        .find(|detail| detail["id"] == "sv")
+        .expect("sv detail");
+    assert_eq!(sv_detail["message_count"], 2);
+    assert!(sv_detail["updated_at"].as_u64().unwrap_or_default() > 0);
 
     write_line(
         &mut stdin,
@@ -420,6 +437,56 @@ fn serve_handles_send_mount_unmount_and_list_sessions() {
     assert_eq!(inspected["context"]["stored_messages"], 2);
     let messages = inspected["context"]["messages"].as_array().unwrap();
     assert_eq!(messages.last().unwrap()["content"], "next");
+
+    write_line(
+        &mut stdin,
+        &json!({ "type": "rename", "id": 7, "session": "sv", "title": "Saved chat" }).to_string(),
+    );
+    let renamed = read_reply(&mut reader);
+    assert_eq!(renamed["type"], "renamed");
+    assert_eq!(renamed["session"], "sv");
+    assert_eq!(renamed["title"], "Saved chat");
+
+    write_line(
+        &mut stdin,
+        &json!({ "type": "export", "id": 8, "session": "sv" }).to_string(),
+    );
+    let exported = read_reply(&mut reader);
+    assert_eq!(exported["type"], "export");
+    assert_eq!(exported["title"], "Saved chat");
+    assert_eq!(exported["message_count"], 2);
+    assert_eq!(exported["messages"].as_array().unwrap().len(), 2);
+
+    write_line(
+        &mut stdin,
+        &json!({ "type": "rename", "id": 9, "session": "sv", "new_session": "sv2" }).to_string(),
+    );
+    let moved = read_reply(&mut reader);
+    assert_eq!(moved["type"], "renamed");
+    assert_eq!(moved["session"], "sv2");
+    assert_eq!(moved["title"], "Saved chat");
+
+    write_line(
+        &mut stdin,
+        &json!({ "type": "delete", "id": 10, "session": "sv2" }).to_string(),
+    );
+    let deleted = read_reply(&mut reader);
+    assert_eq!(deleted["type"], "deleted");
+    assert_eq!(deleted["session"], "sv2");
+
+    write_line(
+        &mut stdin,
+        &json!({ "type": "list_sessions", "id": 11 }).to_string(),
+    );
+    let after_delete = read_reply(&mut reader);
+    assert!(
+        !after_delete["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|session| session == "sv" || session == "sv2"),
+        "{after_delete}"
+    );
     server.join().expect("mock server");
 
     drop(stdin);
@@ -523,6 +590,25 @@ fn serve_cancel_aborts_running_turn_and_returns_clean_error() {
 }
 
 #[test]
+fn http_bridge_auth_stream_cancel_and_sessions_work() {
+    if !node_available() {
+        return;
+    }
+    let script = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("bridge.js");
+    let status = Command::new("node")
+        .arg(&script)
+        .env("MOTE_BIN", env!("CARGO_BIN_EXE_mote"))
+        .status()
+        .expect("run bridge integration test");
+    assert!(
+        status.success(),
+        "bridge integration test failed: {status:?}"
+    );
+}
+
+#[test]
 fn serve_protocol_schema_is_valid_json() {
     let schema: Value = serde_json::from_str(include_str!("../docs/serve-protocol.schema.json"))
         .expect("serve protocol schema JSON");
@@ -538,6 +624,12 @@ fn serve_protocol_schema_is_valid_json() {
         "send_request",
         "cancel_request",
         "cancelled_response",
+        "rename_request",
+        "renamed_response",
+        "delete_request",
+        "deleted_response",
+        "export_request",
+        "export_response",
         "tool_progress_event",
         "done_response",
         "error_response",

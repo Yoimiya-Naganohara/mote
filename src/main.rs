@@ -20,6 +20,9 @@ const SERVE_CAPABILITIES: &[&str] = &[
     "list_sessions",
     "list_tools",
     "inspect",
+    "rename",
+    "delete",
+    "export",
     "mount",
     "unmount",
     "reload",
@@ -563,14 +566,122 @@ fn command_serve() -> Result<(), String> {
                 write_json(&out, &response);
             }
             "list_sessions" => {
-                let response = match agent.store().list() {
-                    Ok(sessions) => json!({ "type": "sessions", "id": id, "sessions": sessions }),
+                let response = match agent.store().list_details() {
+                    Ok(details) => {
+                        let sessions: Vec<String> =
+                            details.iter().map(|summary| summary.id.clone()).collect();
+                        json!({
+                            "type": "sessions",
+                            "id": id,
+                            "sessions": sessions,
+                            "details": details,
+                        })
+                    }
                     Err(error) => json!({ "type": "error", "id": id, "message": error }),
                 };
                 write_json(&out, &response);
             }
             "list_tools" => {
                 let response = json!({ "type": "tools", "id": id, "tools": agent.tool_names() });
+                write_json(&out, &response);
+            }
+            "rename" => {
+                let session = request
+                    .get("session")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                let new_session = request
+                    .get("new_session")
+                    .and_then(Value::as_str)
+                    .filter(|value| !value.trim().is_empty());
+                let title = request.get("title").and_then(Value::as_str);
+                let response = if session.trim().is_empty()
+                    || (new_session.is_none() && title.is_none())
+                {
+                    json!({
+                        "type": "error",
+                        "id": id,
+                        "message": "rename requires session and title or new_session",
+                    })
+                } else {
+                    let result = (|| -> Result<Value, String> {
+                        if let Some(title) = title {
+                            agent.store().set_title(session, title)?;
+                        }
+                        let final_session = if let Some(new_session) = new_session {
+                            agent.store().rename_id(session, new_session)?;
+                            new_session
+                        } else {
+                            session
+                        };
+                        let summary = agent.store().summary(final_session)?;
+                        Ok(json!({
+                            "type": "renamed",
+                            "id": id,
+                            "session": summary.id,
+                            "title": summary.title,
+                        }))
+                    })();
+                    match result {
+                        Ok(value) => value,
+                        Err(error) => {
+                            json!({ "type": "error", "id": id, "session": session, "message": error })
+                        }
+                    }
+                };
+                write_json(&out, &response);
+            }
+            "delete" => {
+                let session = request
+                    .get("session")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                let response = if session.trim().is_empty() {
+                    json!({ "type": "error", "id": id, "message": "session is required" })
+                } else {
+                    match agent.store().delete(session) {
+                        Ok(true) => json!({ "type": "deleted", "id": id, "session": session }),
+                        Ok(false) => json!({
+                            "type": "error",
+                            "id": id,
+                            "session": session,
+                            "message": format!("session `{session}` not found"),
+                        }),
+                        Err(error) => {
+                            json!({ "type": "error", "id": id, "session": session, "message": error })
+                        }
+                    }
+                };
+                write_json(&out, &response);
+            }
+            "export" => {
+                let session = request
+                    .get("session")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                let response = if session.trim().is_empty() {
+                    json!({ "type": "error", "id": id, "message": "session is required" })
+                } else {
+                    let result = (|| -> Result<Value, String> {
+                        let summary = agent.store().summary(session)?;
+                        let messages = agent.store().load(session)?;
+                        Ok(json!({
+                            "type": "export",
+                            "id": id,
+                            "session": session,
+                            "title": summary.title,
+                            "updated_at": summary.updated_at,
+                            "message_count": messages.len(),
+                            "messages": messages,
+                        }))
+                    })();
+                    match result {
+                        Ok(value) => value,
+                        Err(error) => {
+                            json!({ "type": "error", "id": id, "session": session, "message": error })
+                        }
+                    }
+                };
                 write_json(&out, &response);
             }
             "inspect" => {

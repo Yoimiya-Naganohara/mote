@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+### Security
+- CI adds a `cargo audit` dependency vulnerability job using pinned actions; README documents local `cargo audit` usage.
+
 ## 0.3.3 — 2026-12-31
 
 ### Security

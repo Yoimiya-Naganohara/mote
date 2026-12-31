@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.23 — 2026-12-31
+
+### Security
+- Add pinned gitleaks v8.30.1 secret scanning: checksum-verified `scripts/install-gitleaks.sh` installs the Linux x64 release binary, dedicated `secret-scan` jobs in CI and Security scan full git history with redaction, and workflow policy tests enforce the installer pin, command, full-history checkout and least-privilege permissions.
+
 ## 0.3.22 — 2026-12-31
 
 ### Security

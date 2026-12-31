@@ -144,3 +144,18 @@ jobs:
       - name: Lint PowerShell scripts
         shell: pwsh
         run: ./scripts/lint-powershell.ps1
+
+  secret-scan:
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Install pinned gitleaks
+        run: bash scripts/install-gitleaks.sh
+      - name: Scan repository for secrets
+        run: gitleaks git --redact --no-banner --exit-code 1 .

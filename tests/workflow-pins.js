@@ -380,9 +380,11 @@ const expectedJobPermissions = {
   'ci.yml:deny': { contents: 'read' },
   'ci.yml:signing': { contents: 'read' },
   'ci.yml:lint': { contents: 'read' },
+  'ci.yml:secret-scan': { contents: 'read' },
   'security.yml:audit': { contents: 'read' },
   'security.yml:deny': { contents: 'read' },
   'security.yml:policy': { contents: 'read' },
+  'security.yml:secret-scan': { contents: 'read' },
   'release.yml:package': { attestations: 'write', contents: 'read', 'id-token': 'write' },
   'release.yml:publish': { attestations: 'write', contents: 'write', 'id-token': 'write' },
   'codeql.yml:analyze': {
@@ -539,6 +541,8 @@ for (const required of [
   'run: actionlint',
   'bash scripts/install-zizmor.sh',
   'run: zizmor .github/workflows',
+  'bash scripts/install-gitleaks.sh',
+  'run: gitleaks git --redact --no-banner --exit-code 1 .',
   'run: shellcheck scripts/*.sh tests/*.sh',
   'run: ./scripts/lint-powershell.ps1',
 ]) {
@@ -571,6 +575,36 @@ if (
   !zizmorScript.includes('GITHUB_PATH')
 ) {
   throw new Error('zizmor installer must pin version 1.34.0 and verify its SHA-256 checksum');
+}
+
+const gitleaksScriptPath = path.join(repo, 'scripts', 'install-gitleaks.sh');
+if (!fs.existsSync(gitleaksScriptPath)) {
+  throw new Error('scripts/install-gitleaks.sh is missing');
+}
+const gitleaksScript = fs.readFileSync(gitleaksScriptPath, 'utf8');
+if (
+  !gitleaksScript.includes('8.30.1') ||
+  !gitleaksScript.includes('551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb') ||
+  !gitleaksScript.includes('sha256sum -c -') ||
+  !gitleaksScript.includes('GITHUB_PATH')
+) {
+  throw new Error('gitleaks installer must pin version 8.30.1 and verify its SHA-256 checksum');
+}
+
+for (const file of ['ci.yml', 'security.yml']) {
+  const text = fs.readFileSync(path.join(workflowDir, file), 'utf8').replace(/\r\n/g, '\n');
+  const scanJob = readJobs(text).get('secret-scan');
+  if (!scanJob) throw new Error(`${file}: secret-scan job is missing`);
+  const scanText = scanJob.join('\n');
+  for (const required of [
+    'bash scripts/install-gitleaks.sh',
+    'gitleaks git --redact --no-banner --exit-code 1 .',
+    'fetch-depth: 0',
+  ]) {
+    if (!scanText.includes(required)) {
+      throw new Error(`${file}: secret-scan job is missing required content: ${required}`);
+    }
+  }
 }
 
 const pssaInstallerPath = path.join(repo, 'scripts', 'install-psscriptanalyzer.ps1');
@@ -637,6 +671,8 @@ for (const required of [
   'cargo audit',
   'cargo deny check licenses sources',
   'node tests/workflow-pins.js',
+  'bash scripts/install-gitleaks.sh',
+  'gitleaks git --redact --no-banner --exit-code 1 .',
 ]) {
   if (!security.includes(required)) {
     throw new Error(`security workflow is missing command: ${required}`);

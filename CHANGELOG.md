@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.7 — 2026-12-31
+
+### Security
+- Release publish job smoke-tests all four downloaded archives: validates archive layout/required files, executes the Linux binary `--version`, and checks Windows PE and macOS Mach-O headers. Windows packaging also extracts the zip and executes `mote.exe --version` before publishing.
+
 ## 0.3.6 — 2026-12-31
 
 ### Added

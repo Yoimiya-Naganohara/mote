@@ -58,4 +58,21 @@ Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zip
 $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
 Set-Content -Path "$zip.sha256" -Value "$hash  $(Split-Path -Leaf $zip)" -Encoding Ascii
 Remove-Item -Recurse -Force $stage
+$smokeDir = Join-Path ([System.IO.Path]::GetTempPath()) ("mote-smoke-" + [Guid]::NewGuid().ToString('N'))
+try {
+  New-Item -ItemType Directory -Path $smokeDir -Force | Out-Null
+  & tar -xf $zip -C $smokeDir
+  if ($LASTEXITCODE -ne 0) { throw 'smoke test: failed to extract packaged zip' }
+  $smokeBase = Join-Path $smokeDir "mote-v$version-$target"
+  if (-not (Test-Path $smokeBase)) { $smokeBase = $smokeDir }
+  $smokeBin = Join-Path $smokeBase $binName
+  if (-not (Test-Path $smokeBin)) { throw "smoke test: missing $binName in archive" }
+  $smokeVersion = (& $smokeBin --version | Out-String).Trim()
+  if ($LASTEXITCODE -ne 0 -or $smokeVersion -ne "mote $version") {
+    throw "smoke test: version mismatch: $smokeVersion"
+  }
+  Write-Output "smoke test (Windows): $smokeVersion"
+} finally {
+  Remove-Item -Recurse -Force $smokeDir -ErrorAction SilentlyContinue
+}
 Write-Output "packaged: $zip"

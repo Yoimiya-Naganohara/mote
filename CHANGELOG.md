@@ -4,6 +4,7 @@
 - Configurable long-running resource limits: `MOTE_SESSION_CACHE_LIMIT`, `MOTE_WORKER_LIMIT`, `MOTE_MCP_TIMEOUT_MS`.
 - Opt-in `progress_stderr: true` on one-shot tool manifests streams stderr lines as tool progress events.
 - `job` tool `follow` operation streams new log lines as tool progress while waiting for a background job.
+- MCP servers now receive the same sanitized environment as tools/hooks (`env` + allowed non-secret inherited vars, optional `inherit_env` allowlist).
 
 ## 0.2.0 — 2026-12-31
 

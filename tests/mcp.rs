@@ -42,6 +42,8 @@ rl.on('line', (line) => {
     calls += 1;
     if (text === 'hang') {
       // Intentionally do not reply until the client cancels/kills the session.
+    } else if (text === 'env') {
+      reply({ content: [{ type: 'text', text: `env:${process.env.MOTE_MCP_TEST_SECRET || 'missing'}` }] });
     } else if (text === 'progress') {
       if (m.params._meta && m.params._meta.progressToken) {
         process.stdout.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/progress', params: { progressToken: m.params._meta.progressToken, progress: 1, total: 2, message: 'halfway' } }) + '\n');
@@ -65,6 +67,9 @@ fn mcp_pool_reuses_sessions_and_reconnects_after_failure() {
     if !node_available() {
         return;
     }
+    unsafe {
+        std::env::set_var("MOTE_MCP_TEST_SECRET", "super-secret");
+    }
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_nanos())
@@ -82,6 +87,7 @@ fn mcp_pool_reuses_sessions_and_reconnects_after_failure() {
             log.to_string_lossy().into_owned(),
         ],
         env: HashMap::new(),
+        inherit_env: Vec::new(),
         timeout_ms: Some(5000),
     };
     let pool = McpPool::new(vec![server]);
@@ -152,6 +158,11 @@ fn mcp_pool_reuses_sessions_and_reconnects_after_failure() {
         .expect("session reconnects after cancel");
     assert_eq!(after_cancel, "echo:recovered:calls=1");
 
+    let env_value = pool
+        .call_tool(&tools[0], &json!({ "text": "env" }))
+        .expect("sanitized env call");
+    assert_eq!(env_value, "env:missing");
+
     let failed = pool.call_tool(&tools[0], &json!({ "text": "crash" }));
     assert!(failed.is_err(), "crash should fail: {failed:?}");
     let after = pool
@@ -159,6 +170,9 @@ fn mcp_pool_reuses_sessions_and_reconnects_after_failure() {
         .expect("reconnected call");
     assert_eq!(after, "echo:again:calls=1");
 
+    unsafe {
+        std::env::remove_var("MOTE_MCP_TEST_SECRET");
+    }
     drop(pool);
     let _ = fs::remove_dir_all(&dir);
 }

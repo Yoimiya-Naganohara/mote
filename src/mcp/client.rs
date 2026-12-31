@@ -66,10 +66,12 @@ impl Drop for McpSession {
 
 impl McpSession {
     pub(super) fn connect(server: &McpServerConfig) -> Result<Self, String> {
+        let envs = crate::tools::child_env_for(&server.inherit_env, &server.env);
         let mut command = Command::new(&server.command);
         command
             .args(&server.args)
-            .envs(&server.env)
+            .env_clear()
+            .envs(envs)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());

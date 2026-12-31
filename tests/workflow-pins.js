@@ -271,9 +271,46 @@ for (const tool of Object.keys(pinnedToolVersions)) {
   }
 }
 
-const rustToolchainVersion = '1.101.0';
+const pinnedRustVersion = '1.101.0';
+const toolchainFilePath = path.join(repo, 'rust-toolchain.toml');
+if (!fs.existsSync(toolchainFilePath)) {
+  throw new Error('rust-toolchain.toml is missing');
+}
+const toolchainFile = fs.readFileSync(toolchainFilePath, 'utf8').replace(/\r\n/g, '\n');
+if (!/^\[toolchain\]\s*$/m.test(toolchainFile)) {
+  throw new Error('rust-toolchain.toml is missing [toolchain]');
+}
+const toolchainChannelMatch = toolchainFile.match(/^channel\s*=\s*"([^"]+)"\s*$/m);
+if (!toolchainChannelMatch) {
+  throw new Error('rust-toolchain.toml must pin channel');
+}
+const rustToolchainVersion = toolchainChannelMatch[1];
+if (rustToolchainVersion !== pinnedRustVersion) {
+  throw new Error(
+    `rust-toolchain.toml channel must be ${pinnedRustVersion}, got ${rustToolchainVersion}`,
+  );
+}
+const toolchainProfileMatch = toolchainFile.match(/^profile\s*=\s*"([^"]+)"\s*$/m);
+if (!toolchainProfileMatch || toolchainProfileMatch[1] !== 'minimal') {
+  throw new Error('rust-toolchain.toml must use profile = "minimal"');
+}
+const toolchainComponentsMatch = toolchainFile.match(/^components\s*=\s*\[([^\]]*)\]\s*$/m);
+if (!toolchainComponentsMatch) {
+  throw new Error('rust-toolchain.toml must pin components');
+}
+const rustToolchainComponents = [
+  ...toolchainComponentsMatch[1].matchAll(/"([^"]+)"/g),
+].map((match) => match[1]);
+if (JSON.stringify(rustToolchainComponents) !== JSON.stringify(['rustfmt', 'clippy'])) {
+  throw new Error(
+    `rust-toolchain.toml components must be ["rustfmt", "clippy"], got ${JSON.stringify(rustToolchainComponents)}`,
+  );
+}
+if (new Set(rustToolchainComponents).size !== rustToolchainComponents.length) {
+  throw new Error('rust-toolchain.toml has duplicate components');
+}
 const rustComponentsByJob = {
-  'ci.yml:test': 'rustfmt, clippy',
+  'ci.yml:test': rustToolchainComponents.join(', '),
   'ci.yml:coverage': 'llvm-tools-preview',
   'ci.yml:audit': null,
   'ci.yml:deny': null,

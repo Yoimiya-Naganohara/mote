@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.27 — 2026-12-31
+
+### Security
+- Add pinned `rust-toolchain.toml` (`channel = "1.101.0"`, `profile = "minimal"`, `components = ["rustfmt", "clippy"]`) for reproducible local and CI toolchains; workflow policy tests enforce consistency between the toolchain file and all CI, Security and Release Rust pins.
+
 ## 0.3.26 — 2026-12-31
 
 ### Security

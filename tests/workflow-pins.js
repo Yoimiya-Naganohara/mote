@@ -14,6 +14,25 @@ const files = fs
 
 let pinned = 0;
 let jobs = 0;
+
+function stepBlock(lines, index) {
+  const match = lines[index].match(/^(\s*)-\s+uses:/);
+  if (!match) throw new Error(`internal error: line ${index + 1} is not an action step`);
+  const stepIndent = match[1].length;
+  const block = [];
+  for (let next = index + 1; next < lines.length; next += 1) {
+    const line = lines[next];
+    if (line.trim() === '') {
+      block.push(line);
+      continue;
+    }
+    const indent = line.match(/^(\s*)/)[1].length;
+    if (indent <= stepIndent) break;
+    block.push(line);
+  }
+  return block.join('\n');
+}
+
 for (const file of files) {
   const full = path.join(workflowDir, file);
   const lines = fs.readFileSync(full, 'utf8').split(/\r?\n/);
@@ -105,19 +124,7 @@ for (const file of files) {
     );
     if (!match) continue;
     pinnedInstallActionUses += 1;
-    const stepIndent = match[1].length;
-    const block = [];
-    for (let next = index + 1; next < lines.length; next += 1) {
-      const line = lines[next];
-      if (line.trim() === '') {
-        block.push(line);
-        continue;
-      }
-      const indent = line.match(/^(\s*)/)[1].length;
-      if (indent <= stepIndent) break;
-      block.push(line);
-    }
-    const blockText = block.join('\n');
+    const blockText = stepBlock(lines, index);
     const toolMatch = blockText.match(/^\s+tool:\s*(\S+)\s*$/m);
     if (!toolMatch) {
       throw new Error(`${file}:${index + 1}: taiki-e/install-action must pin tool@version`);
@@ -155,6 +162,67 @@ if (pinnedInstallActionUses !== installActionUses) {
 for (const tool of Object.keys(pinnedToolVersions)) {
   if (!toolUseCounts.has(tool)) {
     throw new Error(`no workflow uses pinned taiki-e/install-action tool ${tool}`);
+  }
+}
+
+const rustToolchainVersion = '1.101.0';
+const rustComponentsByJob = {
+  'ci.yml:test': 'rustfmt, clippy',
+  'ci.yml:coverage': 'llvm-tools-preview',
+  'ci.yml:audit': null,
+  'ci.yml:deny': null,
+  'ci.yml:signing': null,
+  'release.yml:package': null,
+  'release.yml:publish': null,
+  'security.yml:audit': null,
+  'security.yml:deny': null,
+};
+const rustToolchainJobUses = new Map();
+for (const file of files) {
+  const full = path.join(workflowDir, file);
+  const lines = fs.readFileSync(full, 'utf8').split(/\r?\n/);
+  let currentJob = null;
+  for (let index = 0; index < lines.length; index += 1) {
+    const jobMatch = lines[index].match(/^  ([A-Za-z0-9_-]+):\s*$/);
+    if (jobMatch) currentJob = jobMatch[1];
+    const match = lines[index].match(
+      /^(\s*)-\s+uses:\s*dtolnay\/rust-toolchain@[0-9a-f]{40}\b/,
+    );
+    if (!match) continue;
+    if (!currentJob) {
+      throw new Error(`${file}:${index + 1}: dtolnay/rust-toolchain is outside a job`);
+    }
+    const key = `${file}:${currentJob}`;
+    if (!Object.hasOwn(rustComponentsByJob, key)) {
+      throw new Error(`${file}:${index + 1}: unexpected dtolnay/rust-toolchain job ${key}`);
+    }
+    const blockText = stepBlock(lines, index);
+    const toolchainMatch = blockText.match(/^\s+toolchain:\s*(\S+)\s*$/m);
+    if (!toolchainMatch) {
+      throw new Error(`${file}:${index + 1}: dtolnay/rust-toolchain must pin toolchain`);
+    }
+    if (toolchainMatch[1] !== rustToolchainVersion) {
+      throw new Error(
+        `${file}:${index + 1}: Rust toolchain must be pinned to ${rustToolchainVersion}, got ${toolchainMatch[1]}`,
+      );
+    }
+    const componentMatches = [...blockText.matchAll(/^\s+components:\s*(.+?)\s*$/gm)];
+    if (componentMatches.length > 1) {
+      throw new Error(`${file}:${index + 1}: duplicate Rust toolchain components`);
+    }
+    const components = componentMatches[0]?.[1] ?? null;
+    const expectedComponents = rustComponentsByJob[key];
+    if (components !== expectedComponents) {
+      throw new Error(
+        `${file}:${index + 1}: ${key} Rust components must be ${expectedComponents ?? 'none'}, got ${components ?? 'none'}`,
+      );
+    }
+    rustToolchainJobUses.set(key, (rustToolchainJobUses.get(key) ?? 0) + 1);
+  }
+}
+for (const key of Object.keys(rustComponentsByJob)) {
+  if (!rustToolchainJobUses.has(key)) {
+    throw new Error(`no dtolnay/rust-toolchain use found for required job ${key}`);
   }
 }
 

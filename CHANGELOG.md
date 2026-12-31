@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.19 — 2026-12-31
+
+### Security
+- Pin the Rust toolchain to 1.101.0 across CI, Security and Release workflows, including `rustfmt` + `clippy` for tests and `llvm-tools-preview` for coverage; workflow policy tests enforce the toolchain version and exact component sets per job.
+
 ## 0.3.18 — 2026-12-31
 
 ### Security

@@ -82,6 +82,11 @@ function planSteps(skipBuild) {
       command: node,
       args: ['tests/repo-consistency.js'],
     },
+    {
+      label: 'node tests/audit-version-drift.js',
+      command: node,
+      args: ['tests/audit-version-drift.js'],
+    },
   ];
   if (!skipBuild) {
     steps.push(

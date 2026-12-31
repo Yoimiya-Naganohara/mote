@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.42 — 2027-01-01
+
+### Security
+- Add scheduled dependency/tool version-drift auditing: `scripts/audit-version-drift.js` checks `cargo update --dry-run` for `Cargo.lock` updates, workflow `tool@version` pins (crates.io/GitHub releases), `.node-version` against latest Node.js LTS, `rust-toolchain.toml` against latest Rust stable, and checksum-pinned installer script versions, writing a Markdown update-hints report; the scheduled Security workflow runs it in a dedicated `version-drift` job (Rust 1.101.0, Node 26.15.1, read-only token, report published to the step summary) and policy tests enforce the job, report publication and helper tests.
+
 ## 0.3.41 — 2027-01-01
 
 ### Security

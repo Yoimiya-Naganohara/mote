@@ -365,6 +365,7 @@ const rustToolchainByJob = {
   'release.yml:publish': { toolchain: rustToolchainVersion, components: null },
   'security.yml:audit': { toolchain: rustToolchainVersion, components: null },
   'security.yml:deny': { toolchain: rustToolchainVersion, components: null },
+  'security.yml:version-drift': { toolchain: rustToolchainVersion, components: null },
 };
 const rustToolchainJobUses = new Map();
 for (const file of files) {
@@ -435,6 +436,7 @@ const nodeJobs = new Set([
   'release.yml:package',
   'release.yml:publish',
   'security.yml:policy',
+  'security.yml:version-drift',
 ]);
 const setupNodeJobUses = new Map();
 for (const file of files) {
@@ -511,6 +513,7 @@ const expectedJobPermissions = {
   'ci.yml:secret-scan': { contents: 'read' },
   'security.yml:audit': { contents: 'read' },
   'security.yml:deny': { contents: 'read' },
+  'security.yml:version-drift': { contents: 'read' },
   'security.yml:policy': { contents: 'read' },
   'security.yml:secret-scan': { contents: 'read' },
   'release.yml:verify-version': { contents: 'read' },
@@ -1027,11 +1030,44 @@ for (const required of [
   'run: bash scripts/check-semver.sh',
   'node tests/workflow-pins.js',
   'node tests/repo-consistency.js',
+  'node tests/audit-version-drift.js',
+  'node scripts/audit-version-drift.js --output version-drift.md',
   'bash scripts/install-gitleaks.sh',
   'gitleaks git --redact --no-banner --exit-code 1 .',
 ]) {
   if (!security.includes(required)) {
     throw new Error(`security workflow is missing command: ${required}`);
+  }
+}
+const versionDriftJob = readJobs(security).get('version-drift');
+if (!versionDriftJob) throw new Error('security workflow is missing version-drift job');
+const versionDriftText = versionDriftJob.join('\n');
+for (const required of [
+  'GH_TOKEN: ${{ github.token }}',
+  'node scripts/audit-version-drift.js --output version-drift.md',
+  'GITHUB_STEP_SUMMARY',
+  'if: always()',
+]) {
+  if (!versionDriftText.includes(required)) {
+    throw new Error(`security version-drift job is missing required content: ${required}`);
+  }
+}
+const versionDriftScriptPath = path.join(repo, 'scripts', 'audit-version-drift.js');
+if (!fs.existsSync(versionDriftScriptPath)) {
+  throw new Error('scripts/audit-version-drift.js is missing');
+}
+const versionDriftScript = fs.readFileSync(versionDriftScriptPath, 'utf8');
+for (const required of [
+  'cargo update --dry-run',
+  '.node-version',
+  'rust-toolchain.toml',
+  'scripts/install-',
+  'Update hints',
+  'Pinned versions',
+  'Audit errors',
+]) {
+  if (!versionDriftScript.includes(required)) {
+    throw new Error(`audit-version-drift.js is missing required content: ${required}`);
   }
 }
 for (const [file, workflow] of [

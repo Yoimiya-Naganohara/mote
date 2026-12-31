@@ -19,6 +19,8 @@ jobs:
       - run: cargo fmt -- --check
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test
+      - if: matrix.os == 'ubuntu-latest'
+        run: cargo build --release && node scripts/bench.js 50 --check
 
   coverage:
     runs-on: ubuntu-latest
@@ -28,4 +30,4 @@ jobs:
         with:
           components: llvm-tools-preview
       - uses: taiki-e/install-action@cargo-llvm-cov
-      - run: cargo llvm-cov --summary-only
+      - run: cargo llvm-cov --summary-only --fail-under-lines 50

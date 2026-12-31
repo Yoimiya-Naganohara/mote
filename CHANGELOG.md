@@ -3,6 +3,7 @@
 ## Unreleased
 - Configurable long-running resource limits: `MOTE_SESSION_CACHE_LIMIT`, `MOTE_WORKER_LIMIT`, `MOTE_MCP_TIMEOUT_MS`.
 - Dependency-free Node SDK example (`examples/serve-client.js` + `.d.ts`) over the JSONL serve protocol.
+- Release packaging scripts (`scripts/package.sh` / `package.ps1`) and tag-triggered release workflow; CI benchmark `--check` gate and line coverage threshold.
 - Opt-in `progress_stderr: true` on one-shot tool manifests streams stderr lines as tool progress events.
 - `job` tool `follow` operation streams new log lines as tool progress while waiting for a background job.
 - MCP servers now receive the same sanitized environment as tools/hooks (`env` + allowed non-secret inherited vars, optional `inherit_env` allowlist).

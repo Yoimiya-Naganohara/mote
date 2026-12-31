@@ -16,7 +16,9 @@ const exe = path.join(
   'release',
   process.platform === 'win32' ? 'mote.exe' : 'mote',
 );
-const turns = Number(process.argv[2] || 200);
+const args = process.argv.slice(2);
+const check = args.includes('--check');
+const turns = Number(args.find((arg) => !arg.startsWith('--')) || 200);
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'mote-bench-'));
 
 if (!fs.existsSync(exe)) {
@@ -177,22 +179,40 @@ async function main() {
     workerLatency.push(Date.now() - started);
   }
 
+  const textStats = {
+    count: turns,
+    elapsed_ms: textElapsed,
+    turns_per_sec: Number((turns / (textElapsed / 1000)).toFixed(1)),
+    ...stats(textLatency),
+  };
+  const plainStats = stats(plainLatency);
+  const workerStats = stats(workerLatency);
   console.log(
     JSON.stringify(
       {
-        text_turns: {
-          count: turns,
-          elapsed_ms: textElapsed,
-          turns_per_sec: Number((turns / (textElapsed / 1000)).toFixed(1)),
-          ...stats(textLatency),
-        },
-        plain_echo_tool: stats(plainLatency),
-        persistent_echo_worker_tool: stats(workerLatency),
+        text_turns: textStats,
+        plain_echo_tool: plainStats,
+        persistent_echo_worker_tool: workerStats,
       },
       null,
       2,
     ),
   );
+
+  if (check) {
+    const minTps = Number(process.env.MOTE_BENCH_MIN_TPS || 5);
+    const maxWorkerP95 = Number(process.env.MOTE_BENCH_MAX_WORKER_P95_MS || 5000);
+    if (textStats.turns_per_sec < minTps) {
+      console.error(`benchmark regression: text turns/sec ${textStats.turns_per_sec} < ${minTps}`);
+      process.exitCode = 1;
+    }
+    if (workerStats.p95_ms > maxWorkerP95) {
+      console.error(
+        `benchmark regression: persistent worker p95 ${workerStats.p95_ms}ms > ${maxWorkerP95}ms`,
+      );
+      process.exitCode = 1;
+    }
+  }
 
   serve.stdin.end();
   await new Promise((resolve) => setTimeout(resolve, 200));

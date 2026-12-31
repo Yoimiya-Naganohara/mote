@@ -232,6 +232,14 @@ Benchmark local `serve` throughput and tool overhead (requires release build and
 ```sh
 cargo build --release
 node scripts/bench.js
+node scripts/bench.js 50 --check   # regression gate (MOTE_BENCH_MIN_TPS / MOTE_BENCH_MAX_WORKER_P95_MS)
+```
+
+Package a local release archive into `dist/` (`mote-v<version>-<target>.zip` on Windows / `.tar.gz` on Unix plus sha256):
+
+```sh
+bash scripts/package.sh        # Unix
+pwsh scripts/package.ps1       # Windows
 ```
 
 ## Scope / next steps

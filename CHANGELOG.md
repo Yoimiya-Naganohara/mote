@@ -1,9 +1,11 @@
 # Changelog
 
-## Unreleased
+## 0.3.0 — 2026-12-31
+
+### Added
 - Configurable long-running resource limits: `MOTE_SESSION_CACHE_LIMIT`, `MOTE_WORKER_LIMIT`, `MOTE_MCP_TIMEOUT_MS`.
 - Dependency-free Node SDK example (`examples/serve-client.js` + `.d.ts`) over the JSONL serve protocol; TypeScript protocol declarations generated from `docs/serve-protocol.schema.json` (`scripts/generate-protocol-types.js`, `--check` gate).
-- Release packaging scripts (`scripts/package.sh` / `package.ps1`) and tag-triggered release workflow publishing verified archives as GitHub Release assets; cross-platform release installer (`scripts/install.js`) with automatic SHA-256 verification, latest/tag selection and atomic binary install; CI benchmark `--check` gate and line coverage threshold.
+- Release packaging scripts (`scripts/package.sh` / `package.ps1`, `MOTE_TARGET` cross-target override) and tag-triggered release workflow publishing verified archives as GitHub Release assets for Linux x64, Windows x64 and macOS arm64/x64; cross-platform release installer (`scripts/install.js`) with automatic SHA-256 verification, latest/tag selection and atomic binary install; CI benchmark `--check` gate and line coverage threshold.
 - Versioned extension package example (`examples/packages/hello/`) and local installer (`scripts/install-extension.js`: install/list/remove with upgrade/path-safety checks).
 - External sub-agent example (`examples/subagent/`): delegates a task to a child `mote run` session with timeout, cwd and recursion-depth limits, no core changes.
 - Anthropic Messages API provider adapter example (`examples/provider-anthropic.js`): external provider process translating messages/tools/tool results and streaming NDJSON events, covered by a mock-server end-to-end test.

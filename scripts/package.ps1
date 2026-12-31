@@ -6,15 +6,24 @@ $match = Select-String -Path (Join-Path $repo 'Cargo.toml') -Pattern '^version\s
 if (-not $match) { throw 'version not found in Cargo.toml' }
 $version = $match.Matches[0].Groups[1].Value
 
-& cargo build --release
+$hostLine = (& rustc -vV | Select-String '^host: ').ToString()
+$hostTarget = ($hostLine -split '\s+')[1].Trim()
+$target = if ($env:MOTE_TARGET) { $env:MOTE_TARGET } else { $hostTarget }
+if ($target -ne $hostTarget) {
+  & cargo build --release --target $target
+} else {
+  & cargo build --release
+}
 if ($LASTEXITCODE -ne 0) { throw 'cargo build --release failed' }
 
-$hostLine = (& rustc -vV | Select-String '^host: ').ToString()
-$target = ($hostLine -split '\s+')[1].Trim()
 $onWindows = [System.Environment]::OSVersion.Platform -eq [System.PlatformID]::Win32NT
 $binName = if ($onWindows) { 'mote.exe' } else { 'mote' }
 $targetDir = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $repo 'target' }
-$bin = Join-Path $targetDir "release\$binName"
+$bin = if ($target -ne $hostTarget) {
+  Join-Path $targetDir "$target\release\$binName"
+} else {
+  Join-Path $targetDir "release\$binName"
+}
 
 $dist = Join-Path $repo 'dist'
 $stage = Join-Path $dist "mote-v$version-$target"

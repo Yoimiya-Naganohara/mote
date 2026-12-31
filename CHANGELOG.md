@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.3 — 2026-12-31
+
+### Security
+- Pin every external GitHub Action in `.github/workflows/ci.yml` and `release.yml` to an immutable commit SHA, enforced by the `tests/workflow-pins.js` policy test.
+
 ## 0.3.2 — 2026-12-31
 
 ### Added

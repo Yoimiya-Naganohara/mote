@@ -1065,9 +1065,30 @@ for (const required of [
   'Update hints',
   'Pinned versions',
   'Audit errors',
+  'parseWorkflowActionPins',
+  'selectLatestActionVersion',
+  'evaluateActionPin',
+  '/releases/latest',
+  '/tags?per_page=100',
+  'workflow action',
 ]) {
   if (!versionDriftScript.includes(required)) {
     throw new Error(`audit-version-drift.js is missing required content: ${required}`);
+  }
+}
+const versionDriftTestPath = path.join(repo, 'tests', 'audit-version-drift.js');
+if (!fs.existsSync(versionDriftTestPath)) {
+  throw new Error('tests/audit-version-drift.js is missing');
+}
+const versionDriftTest = fs.readFileSync(versionDriftTestPath, 'utf8');
+for (const required of [
+  'parseWorkflowActionPins',
+  'selectLatestActionVersion',
+  'evaluateActionPin',
+  'workflow action',
+]) {
+  if (!versionDriftTest.includes(required)) {
+    throw new Error(`audit-version-drift helper tests are missing required content: ${required}`);
   }
 }
 for (const [file, workflow] of [

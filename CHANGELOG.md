@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.43 — 2027-01-01
+
+### Security
+- Extend `scripts/audit-version-drift.js` to parse every workflow GitHub Action 40-char SHA pin plus its version comment, resolve upstream latest semver release/tag (covering major-only comments and tags API fallback for CodeQL) and tag commit SHAs for non-version pins, report lagging or mismatched action pins with update hints, and refresh `dtolnay/rust-toolchain` to `v1` and `taiki-e/install-action` to `v2.91.14`; add offline fixture tests and workflow-pins policy assertions for the action drift parser/comparator.
+
 ## 0.3.42 — 2027-01-01
 
 ### Security

@@ -1,11 +1,14 @@
 // Unit tests for scripts/audit-version-drift.js helpers (no network access).
 const {
   compareVersions,
+  evaluateActionPin,
   normalizeVersion,
   parseCargoDryRun,
   parseInstallerScript,
+  parseWorkflowActionPins,
   parseWorkflowToolPins,
   renderReport,
+  selectLatestActionVersion,
 } = require('../scripts/audit-version-drift.js');
 
 const sha = 'a'.repeat(64);
@@ -118,6 +121,184 @@ if (!cleanReport.includes('No Cargo.lock updates or pinned version drift detecte
 }
 if (cleanReport.includes('## Audit errors')) {
   throw new Error('renderReport must omit the errors section when there are no errors');
+}
+
+const actionShaA = '1'.repeat(40);
+const actionShaB = '2'.repeat(40);
+const actionShaC = '3'.repeat(40);
+const actionShaD = '4'.repeat(40);
+const actionPins = parseWorkflowActionPins(
+  [
+    `      - uses: actions/checkout@${actionShaA} # v7.0.1`,
+    `        uses: github/codeql-action/init@${actionShaB} # v4`,
+    `        uses: github/codeql-action/analyze@${actionShaB} # v4`,
+    `      - uses: dtolnay/rust-toolchain@${actionShaC} # 1.101.0`,
+    `      - uses: taiki-e/install-action@${actionShaD} # cargo-audit`,
+    '      - uses: ./local-action',
+    '      - uses: actions/checkout@main # v7.0.1',
+  ].join('\n'),
+);
+if (actionPins.length !== 4) {
+  throw new Error(`parseWorkflowActionPins must dedupe SHA pins, got ${actionPins.length}`);
+}
+const checkoutPin = actionPins.find((pin) => pin.repository === 'actions/checkout');
+const codeqlPin = actionPins.find((pin) => pin.repository === 'github/codeql-action');
+const rustToolchainPin = actionPins.find((pin) => pin.repository === 'dtolnay/rust-toolchain');
+const installActionPin = actionPins.find((pin) => pin.repository === 'taiki-e/install-action');
+if (!checkoutPin || checkoutPin.sha !== actionShaA || checkoutPin.version !== '7.0.1') {
+  throw new Error('parseWorkflowActionPins must parse full semver action comments');
+}
+if (!codeqlPin || codeqlPin.sha !== actionShaB || codeqlPin.version !== '4') {
+  throw new Error('parseWorkflowActionPins must parse major-only action comments');
+}
+if (!rustToolchainPin || rustToolchainPin.version !== null) {
+  throw new Error('parseWorkflowActionPins must not treat toolchain versions as action versions');
+}
+if (!installActionPin || installActionPin.version !== null) {
+  throw new Error('parseWorkflowActionPins must handle tool-name comments without versions');
+}
+let conflictingActionRejected = false;
+try {
+  parseWorkflowActionPins(
+    `uses: actions/checkout@${actionShaA} # v7.0.1\nuses: actions/checkout@${actionShaA} # v7.0.0\n`,
+  );
+} catch {
+  conflictingActionRejected = true;
+}
+if (!conflictingActionRejected) {
+  throw new Error('parseWorkflowActionPins must reject conflicting version comments');
+}
+
+const checkoutLatest = selectLatestActionVersion({
+  releaseTag: 'v7.0.1',
+  tags: [
+    { name: 'v7.0.1', sha: actionShaA },
+    { name: 'v7', sha: actionShaA },
+    { name: 'v6.0.0', sha: actionShaB },
+  ],
+});
+if (
+  checkoutLatest.version !== '7.0.1' ||
+  checkoutLatest.tag !== 'v7.0.1' ||
+  checkoutLatest.sha !== actionShaA
+) {
+  throw new Error('selectLatestActionVersion must use a semver release tag');
+}
+const codeqlLatest = selectLatestActionVersion({
+  releaseTag: 'codeql-bundle-v2.27.7',
+  tags: [
+    { name: 'v4.39.6', sha: actionShaB },
+    { name: 'v4.39.7', sha: actionShaA },
+    { name: 'v4', sha: actionShaA },
+  ],
+});
+if (
+  codeqlLatest.version !== '4.39.7' ||
+  codeqlLatest.tag !== 'v4.39.7' ||
+  codeqlLatest.sha !== actionShaA
+) {
+  throw new Error('selectLatestActionVersion must fall back to the highest semver tag');
+}
+const branchLatest = selectLatestActionVersion({
+  releaseTag: 'v1',
+  tags: [{ name: 'v1', sha: actionShaC }],
+});
+if (
+  branchLatest.version !== null ||
+  branchLatest.tag !== 'v1' ||
+  branchLatest.sha !== actionShaC
+) {
+  throw new Error('selectLatestActionVersion must retain major-only release tags for SHA checks');
+}
+const uncachedLatest = selectLatestActionVersion({
+  releaseTag: 'v2.91.14',
+  tags: [{ name: 'zola', sha: actionShaD }],
+});
+if (uncachedLatest.version !== '2.91.14' || uncachedLatest.sha !== null) {
+  throw new Error('selectLatestActionVersion must report a missing tag SHA for later resolution');
+}
+
+const upToDateAction = evaluateActionPin(checkoutPin, {
+  tags: [{ name: 'v7.0.1', sha: actionShaA }],
+  latest: { version: '7.0.1', tag: 'v7.0.1', sha: actionShaA },
+});
+if (!upToDateAction.upToDate || upToDateAction.update !== null) {
+  throw new Error('evaluateActionPin must accept an up-to-date full semver pin');
+}
+const outdatedAction = evaluateActionPin(
+  { repository: 'actions/checkout', sha: actionShaB, version: '7.0.0', comment: 'v7.0.0' },
+  {
+    tags: [{ name: 'v7.0.1', sha: actionShaA }],
+    latest: { version: '7.0.1', tag: 'v7.0.1', sha: actionShaA },
+  },
+);
+if (
+  outdatedAction.upToDate ||
+  outdatedAction.update !== 'workflow action actions/checkout: 7.0.0 -> 7.0.1'
+) {
+  throw new Error('evaluateActionPin must report a lagging full semver pin');
+}
+const movedMajorAction = evaluateActionPin(
+  { repository: 'github/codeql-action', sha: actionShaB, version: '4', comment: 'v4' },
+  {
+    tags: [
+      { name: 'v4.39.6', sha: actionShaB },
+      { name: 'v4.39.7', sha: actionShaA },
+      { name: 'v4', sha: actionShaA },
+    ],
+    latest: { version: '4.39.7', tag: 'v4.39.7', sha: actionShaA },
+  },
+);
+if (
+  movedMajorAction.upToDate ||
+  movedMajorAction.pinned !== '4.39.6' ||
+  movedMajorAction.latest !== '4.39.7' ||
+  !movedMajorAction.update.includes('github/codeql-action')
+) {
+  throw new Error('evaluateActionPin must resolve major-only comments through matching tags');
+}
+const movedMajorWithoutTag = evaluateActionPin(
+  { repository: 'github/codeql-action', sha: actionShaB, version: '4', comment: 'v4' },
+  { tags: [], latest: { version: '5.0.0', tag: 'v5.0.0', sha: actionShaA } },
+);
+if (
+  movedMajorWithoutTag.upToDate ||
+  movedMajorWithoutTag.pinned !== '4' ||
+  movedMajorWithoutTag.latest !== '5.0.0'
+) {
+  throw new Error('evaluateActionPin must fall back to major comparison when no tag matches');
+}
+const shaOnlyAction = evaluateActionPin(
+  { repository: 'taiki-e/install-action', sha: actionShaD, version: null, comment: 'cargo-audit' },
+  {
+    tags: [{ name: 'zola', sha: actionShaC }],
+    latest: { version: '2.91.14', tag: 'v2.91.14', sha: actionShaA },
+  },
+);
+if (
+  shaOnlyAction.upToDate ||
+  shaOnlyAction.pinned !== actionShaD.slice(0, 12) ||
+  shaOnlyAction.latest !== '2.91.14' ||
+  !shaOnlyAction.update.includes('v2.91.14')
+) {
+  throw new Error('evaluateActionPin must compare SHA pins without version comments');
+}
+const shaOnlyCurrent = evaluateActionPin(
+  { repository: 'taiki-e/install-action', sha: actionShaA, version: null, comment: 'cargo-audit' },
+  {
+    tags: [],
+    latest: { version: '2.91.14', tag: 'v2.91.14', sha: actionShaA },
+  },
+);
+if (!shaOnlyCurrent.upToDate) {
+  throw new Error('evaluateActionPin must accept a current SHA-only pin');
+}
+const mismatchedSha = evaluateActionPin(checkoutPin, {
+  tags: [{ name: 'v7.0.1', sha: actionShaB }],
+  latest: { version: '7.0.1', tag: 'v7.0.1', sha: actionShaB },
+});
+if (mismatchedSha.upToDate || !mismatchedSha.update.includes('7.0.1')) {
+  throw new Error('evaluateActionPin must flag SHA pin mismatches against the latest tag');
 }
 
 console.log('VERSION_DRIFT_AUDIT_TEST_OK');

@@ -494,8 +494,15 @@ const dependabotLines = fs.readFileSync(dependabotPath, 'utf8').split(/\r?\n/);
 if (!dependabotLines.some((line) => /^version:\s*2\s*$/.test(line))) {
   throw new Error('.github/dependabot.yml must declare version: 2');
 }
+const expectedCooldown = {
+  'default-days': 7,
+  'semver-major-days': 30,
+  'semver-minor-days': 7,
+  'semver-patch-days': 3,
+};
 const dependabotUpdates = [];
 let currentUpdate = null;
+let inCooldown = false;
 const finishUpdate = () => {
   if (!currentUpdate) return;
   if (!currentUpdate.directory) {
@@ -509,6 +516,9 @@ const finishUpdate = () => {
       `dependabot ecosystem ${currentUpdate.ecosystem} has invalid schedule interval: ${currentUpdate.interval}`,
     );
   }
+  if (!currentUpdate.cooldown) {
+    throw new Error(`dependabot ecosystem ${currentUpdate.ecosystem} is missing cooldown`);
+  }
   dependabotUpdates.push(currentUpdate);
 };
 for (const line of dependabotLines) {
@@ -517,10 +527,41 @@ for (const line of dependabotLines) {
   );
   if (ecosystemMatch) {
     finishUpdate();
-    currentUpdate = { ecosystem: ecosystemMatch[1], directory: null, interval: null };
+    currentUpdate = {
+      ecosystem: ecosystemMatch[1],
+      directory: null,
+      interval: null,
+      cooldown: null,
+    };
+    inCooldown = false;
     continue;
   }
   if (!currentUpdate) continue;
+  if (/^    cooldown:\s*$/.test(line)) {
+    if (currentUpdate.cooldown) {
+      throw new Error(`dependabot ecosystem ${currentUpdate.ecosystem} has duplicate cooldown`);
+    }
+    currentUpdate.cooldown = {};
+    inCooldown = true;
+    continue;
+  }
+  if (inCooldown) {
+    if (line.trim() === '' || line.trim().startsWith('#')) continue;
+    const indent = line.match(/^(\s*)/)[1].length;
+    if (indent <= 4) {
+      inCooldown = false;
+    } else {
+      const cooldownMatch = line.match(/^      ([a-z0-9-]+):\s*(\d+)\s*$/);
+      if (!cooldownMatch) {
+        throw new Error(`dependabot cooldown has unsupported entry: ${line.trim()}`);
+      }
+      if (Object.hasOwn(currentUpdate.cooldown, cooldownMatch[1])) {
+        throw new Error(`dependabot cooldown has duplicate key ${cooldownMatch[1]}`);
+      }
+      currentUpdate.cooldown[cooldownMatch[1]] = Number(cooldownMatch[2]);
+      continue;
+    }
+  }
   const directoryMatch = line.match(/^\s+directory:\s*["']?([^"'\s]+)["']?\s*$/);
   if (directoryMatch) currentUpdate.directory = directoryMatch[1];
   const intervalMatch = line.match(/^\s+interval:\s*["']?([A-Za-z0-9_-]+)["']?\s*$/);
@@ -533,6 +574,18 @@ for (const ecosystem of ['cargo', 'github-actions']) {
   if (!update) throw new Error(`dependabot update for ${ecosystem} is missing`);
   if (update.directory !== '/') {
     throw new Error(`dependabot update for ${ecosystem} must use directory /`);
+  }
+  for (const [key, value] of Object.entries(expectedCooldown)) {
+    if (update.cooldown[key] !== value) {
+      throw new Error(
+        `dependabot cooldown for ${ecosystem} ${key} must be ${value}, got ${update.cooldown[key]}`,
+      );
+    }
+  }
+  for (const key of Object.keys(update.cooldown)) {
+    if (!Object.hasOwn(expectedCooldown, key)) {
+      throw new Error(`dependabot cooldown for ${ecosystem} has unexpected key ${key}`);
+    }
   }
 }
 

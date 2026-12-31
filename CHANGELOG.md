@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.25 — 2026-12-31
+
+### Security
+- Add Dependabot cooldown settings to both Cargo and GitHub Actions update entries (`default-days: 7`, `semver-major-days: 30`, `semver-minor-days: 7`, `semver-patch-days: 3`) to delay newly published dependency updates; workflow policy tests enforce the exact cooldown map for every Dependabot update.
+
 ## 0.3.24 — 2026-12-31
 
 ### Security

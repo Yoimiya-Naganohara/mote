@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.5 — 2026-12-31
+
+### Security
+- Optional Windows Authenticode (`scripts/sign-windows.ps1`) and macOS codesign/notarization hooks in the packaging scripts, gated on repository secrets; unsigned packaging remains the default and reported as skipped.
+
 ## 0.3.4 — 2026-12-31
 
 ### Security

@@ -36,6 +36,22 @@ Copy-Item (Join-Path $repo 'CHANGELOG.md') $stage
 Copy-Item (Join-Path $repo 'examples') $stage -Recurse
 Copy-Item (Join-Path $repo 'docs') $stage -Recurse
 
+$signingConfigured = ($env:MOTE_WINDOWS_PFX_BASE64 -and $env:MOTE_WINDOWS_PFX_BASE64.Trim()) -or ($env:MOTE_WINDOWS_PFX_PASSWORD -and $env:MOTE_WINDOWS_PFX_PASSWORD.Trim())
+if ($signingConfigured) {
+  if (-not $env:MOTE_WINDOWS_PFX_BASE64 -or -not $env:MOTE_WINDOWS_PFX_BASE64.Trim()) {
+    throw 'MOTE_WINDOWS_PFX_BASE64 is required when MOTE_WINDOWS_PFX_PASSWORD is set'
+  }
+  if (-not $env:MOTE_WINDOWS_PFX_PASSWORD -or -not $env:MOTE_WINDOWS_PFX_PASSWORD.Trim()) {
+    throw 'MOTE_WINDOWS_PFX_PASSWORD is required when MOTE_WINDOWS_PFX_BASE64 is set'
+  }
+  if (-not $onWindows) {
+    throw 'Windows code signing requires a Windows host'
+  }
+  & (Join-Path $PSScriptRoot 'sign-windows.ps1') -FilePath (Join-Path $stage $binName)
+} else {
+  Write-Output 'code signing (Windows): skipped (MOTE_WINDOWS_PFX_BASE64 not set)'
+}
+
 $zip = "$stage.zip"
 if (Test-Path $zip) { Remove-Item -Force $zip }
 Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zip

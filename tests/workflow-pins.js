@@ -177,6 +177,7 @@ for (const required of [
   'bash scripts/install-actionlint.sh',
   'run: actionlint',
   'run: shellcheck scripts/*.sh tests/*.sh',
+  'run: ./scripts/lint-powershell.ps1',
 ]) {
   if (!ciWorkflow.includes(required)) {
     throw new Error(`ci workflow is missing required lint/preflight content: ${required}`);
@@ -193,6 +194,27 @@ if (
   !actionlintScript.includes('8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8')
 ) {
   throw new Error('actionlint installer must pin version 1.7.12 and its SHA-256 checksum');
+}
+
+const pssaInstallerPath = path.join(repo, 'scripts', 'install-psscriptanalyzer.ps1');
+const pssaLintPath = path.join(repo, 'scripts', 'lint-powershell.ps1');
+for (const scriptPath of [pssaInstallerPath, pssaLintPath]) {
+  if (!fs.existsSync(scriptPath)) {
+    throw new Error(`${path.relative(repo, scriptPath)} is missing`);
+  }
+}
+const pssaInstaller = fs.readFileSync(pssaInstallerPath, 'utf8');
+if (
+  !pssaInstaller.includes("'1.25.0'") ||
+  !pssaInstaller.includes('14e634c828eb98efb9f40b2918ba90f139ed5eccdf663a2a747736d996995d60') ||
+  !pssaInstaller.includes('Get-FileHash') ||
+  !pssaInstaller.includes('Import-Module')
+) {
+  throw new Error('PSScriptAnalyzer installer must pin version 1.25.0 and verify its SHA-256 checksum');
+}
+const pssaLint = fs.readFileSync(pssaLintPath, 'utf8');
+if (!pssaLint.includes('install-psscriptanalyzer.ps1') || !pssaLint.includes('Invoke-ScriptAnalyzer')) {
+  throw new Error('PowerShell lint script must install PSScriptAnalyzer and run Invoke-ScriptAnalyzer');
 }
 
 const codeqlPath = path.join(workflowDir, 'codeql.yml');

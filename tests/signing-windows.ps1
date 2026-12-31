@@ -1,3 +1,5 @@
+[Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSAvoidUsingConvertToSecureStringWithPlainText', '', Justification = 'The signing fixture uses a generated throwaway certificate password.')]
+param()
 $ErrorActionPreference = 'Stop'
 $temp = Join-Path ([System.IO.Path]::GetTempPath()) ("mote-signing-test-" + [Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $temp -Force | Out-Null

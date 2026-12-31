@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.17 — 2026-12-31
+
+### Security
+- Extend the CI `lint` job with PSScriptAnalyzer v1.25.0 installed by checksum-verified `scripts/install-psscriptanalyzer.ps1`; `scripts/lint-powershell.ps1` analyzes all PowerShell scripts under `scripts/` and `tests/`, and workflow policy tests enforce the installer pin, checksum verification and lint command.
+
 ## 0.3.16 — 2026-12-31
 
 ### Security

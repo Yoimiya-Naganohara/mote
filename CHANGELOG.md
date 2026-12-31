@@ -2,6 +2,7 @@
 
 ## Unreleased
 - Configurable long-running resource limits: `MOTE_SESSION_CACHE_LIMIT`, `MOTE_WORKER_LIMIT`, `MOTE_MCP_TIMEOUT_MS`.
+- Opt-in `progress_stderr: true` on one-shot tool manifests streams stderr lines as tool progress events.
 
 ## 0.2.0 — 2026-12-31
 

@@ -1,4 +1,4 @@
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Command, ExitStatus, Stdio};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
@@ -51,7 +51,7 @@ pub fn run_process(
     input: &str,
     timeout_ms: u64,
 ) -> Result<ProcessOutput, String> {
-    run_process_cancellable(command, args, envs, cwd, input, timeout_ms, &|| false)
+    run_process_inner(command, args, envs, cwd, input, timeout_ms, &|| false, None)
 }
 
 pub fn run_process_cancellable(
@@ -62,6 +62,52 @@ pub fn run_process_cancellable(
     input: &str,
     timeout_ms: u64,
     should_cancel: &dyn Fn() -> bool,
+) -> Result<ProcessOutput, String> {
+    run_process_inner(
+        command,
+        args,
+        envs,
+        cwd,
+        input,
+        timeout_ms,
+        should_cancel,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn run_process_with_progress(
+    command: &str,
+    args: &[String],
+    envs: Vec<(String, String)>,
+    cwd: Option<&str>,
+    input: &str,
+    timeout_ms: u64,
+    should_cancel: &dyn Fn() -> bool,
+    on_stderr_line: &mut dyn FnMut(&str),
+) -> Result<ProcessOutput, String> {
+    run_process_inner(
+        command,
+        args,
+        envs,
+        cwd,
+        input,
+        timeout_ms,
+        should_cancel,
+        Some(on_stderr_line),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_process_inner(
+    command: &str,
+    args: &[String],
+    envs: Vec<(String, String)>,
+    cwd: Option<&str>,
+    input: &str,
+    timeout_ms: u64,
+    should_cancel: &dyn Fn() -> bool,
+    mut on_stderr_line: Option<&mut dyn FnMut(&str)>,
 ) -> Result<ProcessOutput, String> {
     if should_cancel() {
         return Err(CANCELLED.to_owned());
@@ -96,10 +142,17 @@ pub fn run_process_cancellable(
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
     let (out_buf, out_done) = spawn_capture(stdout);
-    let (err_buf, err_done) = spawn_capture(stderr);
+    let (err_buf, err_done, err_lines) = if on_stderr_line.is_some() {
+        let (buffer, lines, done) = spawn_line_capture(stderr);
+        (buffer, done, Some(lines))
+    } else {
+        let (buffer, done) = spawn_capture(stderr);
+        (buffer, done, None)
+    };
 
     let deadline = Instant::now() + Duration::from_millis(timeout_ms);
     let status = loop {
+        emit_progress(err_lines.as_ref(), on_stderr_line.as_mut());
         if should_cancel() {
             kill_tree(&mut child);
             return Err(CANCELLED.to_owned());
@@ -121,6 +174,7 @@ pub fn run_process_cancellable(
     let drain_deadline = Instant::now() + PIPE_DRAIN_GRACE;
     wait_capture(&out_done, drain_deadline);
     wait_capture(&err_done, drain_deadline);
+    emit_progress(err_lines.as_ref(), on_stderr_line.as_mut());
     let stdout = captured_text(&out_buf);
     let stderr = captured_text(&err_buf);
     Ok(ProcessOutput {
@@ -128,6 +182,18 @@ pub fn run_process_cancellable(
         stdout,
         stderr,
     })
+}
+
+fn emit_progress(
+    lines: Option<&mpsc::Receiver<String>>,
+    callback: Option<&mut &mut dyn FnMut(&str)>,
+) {
+    let (Some(lines), Some(callback)) = (lines, callback) else {
+        return;
+    };
+    while let Ok(line) = lines.try_recv() {
+        (**callback)(&line);
+    }
 }
 
 fn spawn_capture<R: Read + Send + 'static>(
@@ -152,6 +218,44 @@ fn spawn_capture<R: Read + Send + 'static>(
         let _ = done.send(());
     });
     (buffer, finished)
+}
+
+fn spawn_line_capture<R: Read + Send + 'static>(
+    pipe: Option<R>,
+) -> (
+    Arc<Mutex<Vec<u8>>>,
+    mpsc::Receiver<String>,
+    mpsc::Receiver<()>,
+) {
+    let buffer = Arc::new(Mutex::new(Vec::new()));
+    let (line_tx, lines) = mpsc::channel();
+    let (done, finished) = mpsc::channel();
+    let target = buffer.clone();
+    thread::spawn(move || {
+        if let Some(pipe) = pipe {
+            let mut reader = BufReader::new(pipe);
+            let mut chunk = Vec::new();
+            loop {
+                chunk.clear();
+                match reader.read_until(b'\n', &mut chunk) {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {
+                        target
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner())
+                            .extend_from_slice(&chunk);
+                        let text = String::from_utf8_lossy(&chunk);
+                        let line = text.trim_end_matches(['\r', '\n']);
+                        if !line.is_empty() {
+                            let _ = line_tx.send(line.to_owned());
+                        }
+                    }
+                }
+            }
+        }
+        let _ = done.send(());
+    });
+    (buffer, lines, finished)
 }
 
 fn wait_capture(finished: &mpsc::Receiver<()>, deadline: Instant) {

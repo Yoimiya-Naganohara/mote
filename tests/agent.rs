@@ -335,6 +335,97 @@ fn agent_emits_tool_progress_from_persistent_worker() {
 }
 
 #[test]
+fn agent_streams_stderr_lines_as_progress_for_one_shot_tools() {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind mock provider");
+    let port = listener.local_addr().unwrap().port();
+    let server = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().expect("accept first");
+        let _ = read_request(&mut stream);
+        respond(
+            &mut stream,
+            concat!(
+                "data: {\"choices\":[{\"delta\":{\"tool_calls\":[",
+                "{\"index\":0,\"id\":\"call_s\",\"function\":{\"name\":\"stderr_tool\",\"arguments\":\"{}\"}}",
+                "]}}]}\n\n",
+                "data: [DONE]\n\n"
+            ),
+        );
+        let (mut stream, _) = listener.accept().expect("accept second");
+        let second = read_request(&mut stream);
+        let messages = second["messages"].as_array().unwrap();
+        let tool = messages
+            .iter()
+            .find(|message| message["role"] == "tool")
+            .expect("tool message");
+        assert_eq!(tool["content"], "done");
+        respond(
+            &mut stream,
+            concat!(
+                "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\n",
+                "data: [DONE]\n\n"
+            ),
+        );
+    });
+
+    let home = temp_dir();
+    let extensions = home.join("extensions");
+    fs::create_dir_all(&extensions).unwrap();
+    let manifest = if cfg!(windows) {
+        json!({
+            "name": "stderr_tool",
+            "description": "stderr progress test",
+            "command": "powershell.exe",
+            "args": ["-NoProfile", "-Command", "[Console]::Error.WriteLine('working'); Write-Output 'done'"],
+            "progress_stderr": true,
+            "parameters": { "type": "object", "properties": {} }
+        })
+    } else {
+        json!({
+            "name": "stderr_tool",
+            "description": "stderr progress test",
+            "command": "sh",
+            "args": ["-c", "echo working >&2; echo done"],
+            "progress_stderr": true,
+            "parameters": { "type": "object", "properties": {} }
+        })
+    };
+    fs::write(
+        extensions.join("stderr_tool.tool.json"),
+        manifest.to_string(),
+    )
+    .unwrap();
+    let config = Config {
+        base_url: format!("http://127.0.0.1:{port}"),
+        model: String::from("test-model"),
+        api_key: String::from("test-key"),
+        extensions: vec![extensions.to_string_lossy().into_owned()],
+        ..Config::default()
+    };
+    let agent = Agent::new(config, home.clone()).expect("agent");
+    let mut sink = CollectSink::default();
+    let answer = agent
+        .run_turn("stderr-progress", "go", &mut sink)
+        .expect("run turn");
+    assert_eq!(answer, "ok");
+    assert!(
+        sink.events
+            .iter()
+            .any(|(kind, value)| kind == "progress" && value == "stderr_tool:working"),
+        "{:?}",
+        sink.events
+    );
+    assert!(
+        sink.events
+            .iter()
+            .any(|(kind, value)| kind == "result" && value == "stderr_tool:done"),
+        "{:?}",
+        sink.events
+    );
+    server.join().expect("mock server");
+    let _ = fs::remove_dir_all(&home);
+}
+
+#[test]
 fn agent_cancel_during_tool_records_cancelled_tool_result() {
     let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind mock provider");
     let port = listener.local_addr().unwrap().port();

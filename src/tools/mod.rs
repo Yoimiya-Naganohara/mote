@@ -7,7 +7,7 @@ mod worker;
 pub(crate) use env::child_env;
 pub use env::child_env_for;
 pub(crate) use process::kill_tree;
-pub use process::{ProcessOutput, run_process, run_process_cancellable};
+pub use process::{ProcessOutput, run_process, run_process_cancellable, run_process_with_progress};
 pub use worker::{run_tool, run_tool_cancellable, run_tool_with_progress};
 
 #[cfg(test)]
@@ -31,6 +31,7 @@ mod tests {
             cwd: None,
             dangerous: false,
             persistent: false,
+            progress_stderr: false,
             path: PathBuf::new(),
         }
     }

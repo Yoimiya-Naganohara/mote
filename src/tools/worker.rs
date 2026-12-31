@@ -9,7 +9,7 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 
-use super::{child_env, run_process_cancellable};
+use super::{child_env, run_process_cancellable, run_process_with_progress};
 use crate::cancel::CANCELLED;
 use crate::manifest::ToolManifest;
 
@@ -426,15 +426,28 @@ pub fn run_tool_cancellable(
         return run_persistent_tool(manifest, arguments, timeout_ms, on_progress, should_cancel)
             .map_err(|error| format_tool_error(manifest, error));
     }
-    let output = run_process_cancellable(
-        &manifest.command,
-        &manifest.args,
-        child_env(manifest),
-        manifest.cwd.as_deref(),
-        &format!("{arguments}\n"),
-        timeout_ms,
-        should_cancel,
-    )
+    let output = if manifest.progress_stderr {
+        run_process_with_progress(
+            &manifest.command,
+            &manifest.args,
+            child_env(manifest),
+            manifest.cwd.as_deref(),
+            &format!("{arguments}\n"),
+            timeout_ms,
+            should_cancel,
+            on_progress,
+        )
+    } else {
+        run_process_cancellable(
+            &manifest.command,
+            &manifest.args,
+            child_env(manifest),
+            manifest.cwd.as_deref(),
+            &format!("{arguments}\n"),
+            timeout_ms,
+            should_cancel,
+        )
+    }
     .map_err(|error| format_tool_error(manifest, error))?;
     if !output.status.success() {
         let text = if output.stderr.trim().is_empty() {
@@ -495,6 +508,7 @@ mod tests {
             cwd: None,
             dangerous: false,
             persistent: true,
+            progress_stderr: false,
             path: PathBuf::from("evict.tool.json"),
         };
         Arc::new(Mutex::new(Worker::spawn(&manifest).expect("spawn worker")))

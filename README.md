@@ -168,6 +168,7 @@ Contract:
 - stdout: result text (UTF-8)
 - exit code `0` = success; nonzero stderr/stdout becomes a tool error
 - optional `env`, `inherit_env`, `cwd`, `dangerous`
+- optional `progress_stderr: true`: for one-shot tools, stream non-empty stderr lines as `AgentEvent::ToolProgress` / serve `tool_progress` events while the process runs; stderr is still kept for failure diagnostics.
 - optional `persistent: true`: keep one long-lived worker process and exchange NDJSON lines — request `{"arguments": {...}}`, response `{"result": "..."}` or `{"error": "..."}`, and optional `{"progress": "..."}` lines emitted before the final response; the worker exits on stdin EOF. Calls reuse the same process (serialized per worker), normal tool errors are not retried, transport failures reconnect once, and `timeout_ms: 0` waits without a timeout. The pooled workers are capped at 64 with LRU idle eviction and are reaped after `MOTE_WORKER_IDLE_MS` (default 5 minutes; `0` disables reaping). Progress lines surface as `AgentEvent::ToolProgress` / serve `tool_progress` events. Example: `echo-worker.tool.json` + `echo-worker.js`.
 - secret-looking environment variables are stripped unless listed in `inherit_env`
 - tool names `job`, `tool_find` and the `mcp__` prefix are reserved

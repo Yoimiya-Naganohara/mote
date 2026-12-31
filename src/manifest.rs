@@ -29,6 +29,10 @@ pub struct ToolManifest {
     /// exit on stdin EOF.
     #[serde(default)]
     pub persistent: bool,
+    /// Stream non-empty stderr lines as tool progress events while a one-shot
+    /// process tool is still running.
+    #[serde(default)]
+    pub progress_stderr: bool,
     #[serde(skip)]
     pub path: PathBuf,
 }

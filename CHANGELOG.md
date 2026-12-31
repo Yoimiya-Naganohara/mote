@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+### Security
+- Add a CodeQL static-analysis workflow for JavaScript/TypeScript with pinned `github/codeql-action` v4 SHAs, explicit job permissions/timeout, weekly schedule and `workflow_dispatch`, plus workflow policy coverage.
+
 ## 0.3.14 — 2026-12-31
 
 ### Added

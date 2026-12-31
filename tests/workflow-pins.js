@@ -168,6 +168,31 @@ for (const required of [
   }
 }
 
+const codeqlPath = path.join(workflowDir, 'codeql.yml');
+if (!fs.existsSync(codeqlPath)) {
+  throw new Error('.github/workflows/codeql.yml is missing');
+}
+const codeql = fs.readFileSync(codeqlPath, 'utf8').replace(/\r\n/g, '\n');
+if (!/^\s*schedule:\s*$/m.test(codeql)) {
+  throw new Error('codeql workflow must define a schedule trigger');
+}
+if (!/cron:\s*['"]?\d+\s+\d+\s+\*\s+\*\s+[0-7]['"]?/m.test(codeql)) {
+  throw new Error('codeql workflow must define a weekly cron schedule');
+}
+if (!/^\s+workflow_dispatch:\s*$/m.test(codeql)) {
+  throw new Error('codeql workflow must support workflow_dispatch');
+}
+for (const required of [
+  'github/codeql-action/init@',
+  'github/codeql-action/analyze@',
+  'security-events: write',
+  'languages: javascript-typescript',
+]) {
+  if (!codeql.includes(required)) {
+    throw new Error(`codeql workflow is missing required content: ${required}`);
+  }
+}
+
 const securityPath = path.join(workflowDir, 'security.yml');
 if (!fs.existsSync(securityPath)) {
   throw new Error('.github/workflows/security.yml is missing');

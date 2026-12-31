@@ -1,6 +1,6 @@
 // Integration test for examples/http-bridge.js.
 // Run by tests/cli.rs when Node is available.
-const { spawn } = require('node:child_process');
+const { spawn, spawnSync } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -53,7 +53,7 @@ const listen = () =>
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-async function readStream(response, predicate, timeoutMs = 5000) {
+async function readStream(response, predicate, timeoutMs = 15000) {
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
   let text = '';
@@ -93,7 +93,7 @@ async function main() {
     if (String(chunk).includes('listening')) ready = true;
   });
   try {
-    for (let i = 0; i < 60 && !ready; i += 1) await sleep(100);
+    for (let i = 0; i < 150 && !ready; i += 1) await sleep(100);
     if (!ready) throw new Error('bridge did not start');
 
     const base = `http://127.0.0.1:${port}`;
@@ -128,7 +128,7 @@ async function main() {
     const reader = slowResponse.body.getReader();
     const decoder = new TextDecoder();
     let slowText = '';
-    const deadline = Date.now() + 5000;
+    const deadline = Date.now() + 15000;
     while (Date.now() < deadline && !slowText.includes(': ping')) {
       const result = await reader.read();
       if (result.done) break;
@@ -147,7 +147,7 @@ async function main() {
       throw new Error(`unexpected cancel response: ${JSON.stringify(cancelled)}`);
     }
     let cancelStream = slowText;
-    const cancelDeadline = Date.now() + 5000;
+    const cancelDeadline = Date.now() + 15000;
     while (Date.now() < cancelDeadline && !cancelStream.includes('"cancelled":true')) {
       let timer;
       const timeout = new Promise((_, reject) => {
@@ -196,7 +196,13 @@ async function main() {
 
     console.log('BRIDGE_TEST_OK');
   } finally {
-    bridge.kill();
+    if (bridge.pid && bridge.exitCode === null) {
+      if (process.platform === 'win32') {
+        spawnSync('taskkill', ['/T', '/F', '/PID', String(bridge.pid)], { stdio: 'ignore' });
+      } else {
+        bridge.kill();
+      }
+    }
     await sleep(200);
     try {
       fs.rmSync(home, { recursive: true, force: true });

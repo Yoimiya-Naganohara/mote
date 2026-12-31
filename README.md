@@ -58,6 +58,7 @@ Environment overrides:
 - `TINY_AGENT_EXTENSIONS` (`;` on Windows, `:` on Unix)
 - `TINY_AGENT_REQUEST_TIMEOUT_MS`, `TINY_AGENT_MAX_RETRIES`, `TINY_AGENT_MAX_CONTEXT_MESSAGES`
 - `TINY_AGENT_LAZY_TOOLS` (`1`/`true` enables lazy tool discovery)
+- `TINY_AGENT_WORKER_IDLE_MS` (default `300000`; `0` disables idle reaping of persistent tool workers)
 
 Built-in `tool_find` searches tool names/descriptions and returns matching definitions; with `lazy_tools: true` only `tool_find` plus tools activated during the turn are advertised, so large catalogs do not flood the prompt.
 
@@ -140,7 +141,7 @@ Contract:
 - stdout: result text (UTF-8)
 - exit code `0` = success; nonzero stderr/stdout becomes a tool error
 - optional `env`, `inherit_env`, `cwd`, `dangerous`
-- optional `persistent: true`: keep one long-lived worker process and exchange NDJSON lines — request `{"arguments": {...}}`, response `{"result": "..."}` or `{"error": "..."}`; the worker exits on stdin EOF. Calls reuse the same process (serialized per worker), normal tool errors are not retried, transport failures reconnect once, and `timeout_ms: 0` waits without a timeout. Example: `echo-worker.tool.json` + `echo-worker.js`.
+- optional `persistent: true`: keep one long-lived worker process and exchange NDJSON lines — request `{"arguments": {...}}`, response `{"result": "..."}` or `{"error": "..."}`; the worker exits on stdin EOF. Calls reuse the same process (serialized per worker), normal tool errors are not retried, transport failures reconnect once, and `timeout_ms: 0` waits without a timeout. The pooled workers are capped at 64 with LRU idle eviction and are reaped after `TINY_AGENT_WORKER_IDLE_MS` (default 5 minutes; `0` disables reaping). Example: `echo-worker.tool.json` + `echo-worker.js`.
 - secret-looking environment variables are stripped unless listed in `inherit_env`
 - tool names `job`, `tool_find` and the `mcp__` prefix are reserved
 - `timeout_ms` defaults to config `tool_timeout_ms` (30 s)

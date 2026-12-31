@@ -253,18 +253,27 @@ fn run_session_queue(state: Arc<ServeState>, agent: Arc<Agent>, session: String)
             id: job.id.clone(),
             out: state.out.clone(),
         };
-        let response = match agent.run_turn(&job.session, &job.text, &mut sink) {
-            Ok(answer) => json!({
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            agent.run_turn(&job.session, &job.text, &mut sink)
+        }));
+        let response = match result {
+            Ok(Ok(answer)) => json!({
                 "type": "done",
                 "id": job.id,
                 "session": job.session,
                 "text": answer,
             }),
-            Err(error) => json!({
+            Ok(Err(error)) => json!({
                 "type": "error",
                 "id": job.id,
                 "session": job.session,
                 "message": error,
+            }),
+            Err(_) => json!({
+                "type": "error",
+                "id": job.id,
+                "session": job.session,
+                "message": "internal error: turn panicked",
             }),
         };
         write_json(&state.out, &response);

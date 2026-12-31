@@ -159,12 +159,67 @@ struct WorkerSlot {
 }
 
 const WORKER_LIMIT: usize = 64;
+const WORKER_IDLE_DEFAULT_MS: u64 = 5 * 60 * 1000;
+const WORKER_REAP_MAX_INTERVAL: Duration = Duration::from_secs(30);
 
 fn idle_victim(map: &HashMap<String, WorkerSlot>, keep: &str) -> Option<String> {
     map.iter()
         .filter(|(key, slot)| key.as_str() != keep && Arc::strong_count(&slot.worker) == 1)
         .min_by_key(|(_, slot)| slot.last_used)
         .map(|(key, _)| key.clone())
+}
+
+fn worker_idle_ttl() -> Option<Duration> {
+    let ms = std::env::var("TINY_AGENT_WORKER_IDLE_MS")
+        .ok()
+        .and_then(|value| value.trim().parse::<u64>().ok())
+        .unwrap_or(WORKER_IDLE_DEFAULT_MS);
+    (ms > 0).then(|| Duration::from_millis(ms))
+}
+
+fn expired_idle_workers(
+    map: &HashMap<String, WorkerSlot>,
+    now: Instant,
+    ttl: Duration,
+    keep: Option<&str>,
+) -> Vec<String> {
+    map.iter()
+        .filter(|(key, slot)| {
+            keep != Some(key.as_str())
+                && Arc::strong_count(&slot.worker) == 1
+                && now.saturating_duration_since(slot.last_used) >= ttl
+        })
+        .map(|(key, _)| key.clone())
+        .collect()
+}
+
+fn ensure_worker_reaper() {
+    static STARTED: OnceLock<()> = OnceLock::new();
+    STARTED.get_or_init(|| {
+        let _ = thread::spawn(|| {
+            loop {
+                let interval = worker_idle_ttl()
+                    .map(|ttl| {
+                        (ttl / 2).clamp(Duration::from_millis(100), WORKER_REAP_MAX_INTERVAL)
+                    })
+                    .unwrap_or(WORKER_REAP_MAX_INTERVAL);
+                thread::sleep(interval);
+                let Some(ttl) = worker_idle_ttl() else {
+                    continue;
+                };
+                let expired = {
+                    let mut map = worker_map()
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    let keys = expired_idle_workers(&map, Instant::now(), ttl, None);
+                    keys.into_iter()
+                        .filter_map(|key| map.remove(&key))
+                        .collect::<Vec<_>>()
+                };
+                drop(expired);
+            }
+        });
+    });
 }
 
 fn file_stamp(path: &Path) -> String {
@@ -226,6 +281,7 @@ fn worker_map() -> &'static Mutex<HashMap<String, WorkerSlot>> {
 }
 
 fn acquire_worker(manifest: &ToolManifest) -> Result<(String, Arc<Mutex<Worker>>), String> {
+    ensure_worker_reaper();
     let identity = worker_identity(manifest);
     let fingerprint = worker_fingerprint(manifest);
     let mut stale = None;
@@ -234,10 +290,18 @@ fn acquire_worker(manifest: &ToolManifest) -> Result<(String, Arc<Mutex<Worker>>
         let mut map = worker_map()
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let now = Instant::now();
+        if let Some(ttl) = worker_idle_ttl() {
+            for key in expired_idle_workers(&map, now, ttl, Some(&identity)) {
+                if let Some(slot) = map.remove(&key) {
+                    evicted.push(slot);
+                }
+            }
+        }
         if let Some(slot) = map.get_mut(&identity)
             && slot.fingerprint == fingerprint
         {
-            slot.last_used = Instant::now();
+            slot.last_used = now;
             return Ok((identity, slot.worker.clone()));
         }
         while map.len() >= WORKER_LIMIT {
@@ -254,7 +318,7 @@ fn acquire_worker(manifest: &ToolManifest) -> Result<(String, Arc<Mutex<Worker>>
             WorkerSlot {
                 fingerprint,
                 worker: worker.clone(),
-                last_used: Instant::now(),
+                last_used: now,
             },
         ) {
             stale = Some(old);
@@ -389,7 +453,15 @@ mod tests {
         let held = map.get("busy").unwrap().worker.clone();
         assert_eq!(idle_victim(&map, "recent").as_deref(), Some("old"));
         assert_eq!(idle_victim(&map, "old").as_deref(), Some("mid"));
+        assert_eq!(
+            expired_idle_workers(&map, now, Duration::from_secs(15), None),
+            vec![String::from("old")]
+        );
+        assert!(expired_idle_workers(&map, now, Duration::from_secs(15), Some("old")).is_empty());
         drop(held);
         assert_eq!(idle_victim(&map, "old").as_deref(), Some("busy"));
+        let mut expired = expired_idle_workers(&map, now, Duration::from_secs(15), None);
+        expired.sort();
+        assert_eq!(expired, vec![String::from("busy"), String::from("old")]);
     }
 }

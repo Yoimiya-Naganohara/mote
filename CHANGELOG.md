@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- `.github/dependabot.yml` enables weekly grouped updates for Cargo dependencies and GitHub Actions, validated by the workflow policy test.
+
 ## 0.3.5 — 2026-12-31
 
 ### Security

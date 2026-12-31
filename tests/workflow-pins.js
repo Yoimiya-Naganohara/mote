@@ -86,6 +86,58 @@ for (const file of files) {
   if (fileJobs === 0) throw new Error(`${file}: no jobs found`);
 }
 
+const dependabotPath = path.join(repo, '.github', 'dependabot.yml');
+if (!fs.existsSync(dependabotPath)) {
+  throw new Error('.github/dependabot.yml is missing');
+}
+const dependabotLines = fs.readFileSync(dependabotPath, 'utf8').split(/\r?\n/);
+if (!dependabotLines.some((line) => /^version:\s*2\s*$/.test(line))) {
+  throw new Error('.github/dependabot.yml must declare version: 2');
+}
+const dependabotUpdates = [];
+let currentUpdate = null;
+const finishUpdate = () => {
+  if (!currentUpdate) return;
+  if (!currentUpdate.directory) {
+    throw new Error(`dependabot ecosystem ${currentUpdate.ecosystem} is missing directory`);
+  }
+  if (!currentUpdate.interval) {
+    throw new Error(`dependabot ecosystem ${currentUpdate.ecosystem} is missing schedule.interval`);
+  }
+  if (!['daily', 'weekly', 'monthly'].includes(currentUpdate.interval)) {
+    throw new Error(
+      `dependabot ecosystem ${currentUpdate.ecosystem} has invalid schedule interval: ${currentUpdate.interval}`,
+    );
+  }
+  dependabotUpdates.push(currentUpdate);
+};
+for (const line of dependabotLines) {
+  const ecosystemMatch = line.match(
+    /^\s*-\s*package-ecosystem:\s*["']?([A-Za-z0-9_-]+)["']?\s*$/,
+  );
+  if (ecosystemMatch) {
+    finishUpdate();
+    currentUpdate = { ecosystem: ecosystemMatch[1], directory: null, interval: null };
+    continue;
+  }
+  if (!currentUpdate) continue;
+  const directoryMatch = line.match(/^\s+directory:\s*["']?([^"'\s]+)["']?\s*$/);
+  if (directoryMatch) currentUpdate.directory = directoryMatch[1];
+  const intervalMatch = line.match(/^\s+interval:\s*["']?([A-Za-z0-9_-]+)["']?\s*$/);
+  if (intervalMatch) currentUpdate.interval = intervalMatch[1];
+}
+finishUpdate();
+
+for (const ecosystem of ['cargo', 'github-actions']) {
+  const update = dependabotUpdates.find((entry) => entry.ecosystem === ecosystem);
+  if (!update) throw new Error(`dependabot update for ${ecosystem} is missing`);
+  if (update.directory !== '/') {
+    throw new Error(`dependabot update for ${ecosystem} must use directory /`);
+  }
+}
+
 if (pinned === 0) throw new Error('no pinned actions found');
 if (jobs === 0) throw new Error('no jobs found');
-console.log(`WORKFLOW_POLICY_TEST_OK (${pinned} action uses, ${jobs} jobs)`);
+console.log(
+  `WORKFLOW_POLICY_TEST_OK (${pinned} action uses, ${jobs} jobs, ${dependabotUpdates.length} dependabot updates)`,
+);

@@ -261,6 +261,8 @@ cargo audit
 cargo deny check licenses sources   # policy in deny.toml
 ```
 
+Dependabot opens weekly grouped update PRs for Cargo dependencies and GitHub Actions via `.github/dependabot.yml`; `tests/workflow-pins.js` validates workflow permissions/timeouts, action SHA pinning and the Dependabot update plan.
+
 Benchmark local `serve` throughput and tool overhead (requires release build and Node):
 
 ```sh

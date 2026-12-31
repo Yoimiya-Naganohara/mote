@@ -86,6 +86,78 @@ for (const file of files) {
   if (fileJobs === 0) throw new Error(`${file}: no jobs found`);
 }
 
+const pinnedToolVersions = {
+  'cargo-audit': '0.23.0',
+  'cargo-deny': '0.22.3',
+  'cargo-llvm-cov': '0.9.4',
+  shellcheck: '0.12.0',
+};
+let installActionUses = 0;
+let pinnedInstallActionUses = 0;
+const toolUseCounts = new Map();
+for (const file of files) {
+  const full = path.join(workflowDir, file);
+  const lines = fs.readFileSync(full, 'utf8').split(/\r?\n/);
+  for (let index = 0; index < lines.length; index += 1) {
+    if (/uses:\s*taiki-e\/install-action@/.test(lines[index])) installActionUses += 1;
+    const match = lines[index].match(
+      /^(\s*)-\s+uses:\s*taiki-e\/install-action@[0-9a-f]{40}\b/,
+    );
+    if (!match) continue;
+    pinnedInstallActionUses += 1;
+    const stepIndent = match[1].length;
+    const block = [];
+    for (let next = index + 1; next < lines.length; next += 1) {
+      const line = lines[next];
+      if (line.trim() === '') {
+        block.push(line);
+        continue;
+      }
+      const indent = line.match(/^(\s*)/)[1].length;
+      if (indent <= stepIndent) break;
+      block.push(line);
+    }
+    const blockText = block.join('\n');
+    const toolMatch = blockText.match(/^\s+tool:\s*(\S+)\s*$/m);
+    if (!toolMatch) {
+      throw new Error(`${file}:${index + 1}: taiki-e/install-action must pin tool@version`);
+    }
+    const toolSpec = toolMatch[1].match(/^([a-z0-9-]+)@([0-9]+\.[0-9]+\.[0-9]+)$/);
+    if (!toolSpec) {
+      throw new Error(
+        `${file}:${index + 1}: taiki-e/install-action tool must use tool@x.y.z, got ${toolMatch[1]}`,
+      );
+    }
+    const [, tool, version] = toolSpec;
+    const expected = pinnedToolVersions[tool];
+    if (!expected) {
+      throw new Error(`${file}:${index + 1}: unexpected install-action tool ${tool}`);
+    }
+    if (version !== expected) {
+      throw new Error(
+        `${file}:${index + 1}: ${tool} must be pinned to ${expected}, got ${version}`,
+      );
+    }
+    if (!/^\s+checksum:\s*true\s*$/m.test(blockText)) {
+      throw new Error(`${file}:${index + 1}: ${tool} must explicitly enable checksum verification`);
+    }
+    if (!/^\s+fallback:\s*none\s*$/m.test(blockText)) {
+      throw new Error(`${file}:${index + 1}: ${tool} must disable fallback installation`);
+    }
+    toolUseCounts.set(tool, (toolUseCounts.get(tool) ?? 0) + 1);
+  }
+}
+if (pinnedInstallActionUses !== installActionUses) {
+  throw new Error(
+    `expected every taiki-e/install-action use to be a pinned step (${pinnedInstallActionUses}/${installActionUses})`,
+  );
+}
+for (const tool of Object.keys(pinnedToolVersions)) {
+  if (!toolUseCounts.has(tool)) {
+    throw new Error(`no workflow uses pinned taiki-e/install-action tool ${tool}`);
+  }
+}
+
 const dependabotPath = path.join(repo, '.github', 'dependabot.yml');
 if (!fs.existsSync(dependabotPath)) {
   throw new Error('.github/dependabot.yml is missing');

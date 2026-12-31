@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.18 — 2026-12-31
+
+### Security
+- Pin every `taiki-e/install-action` tool version (`cargo-audit` 0.23.0, `cargo-deny` 0.22.3, `cargo-llvm-cov` 0.9.4, `shellcheck` 0.12.0) and explicitly require checksum verification with `fallback: none`; workflow policy tests reject unpinned tools, `checksum: false`, or fallback-enabled installs.
+
 ## 0.3.17 — 2026-12-31
 
 ### Security

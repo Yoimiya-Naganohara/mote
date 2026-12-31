@@ -765,9 +765,13 @@ impl Agent {
             return format!("tool error: {CANCELLED}");
         }
         if name == "job" {
-            return job::handle_tool_cancellable(&self.home, session, arguments, &|| {
-                cancel.is_cancelled()
-            })
+            return job::handle_tool_with_progress(
+                &self.home,
+                session,
+                arguments,
+                &|| cancel.is_cancelled(),
+                on_progress,
+            )
             .to_string();
         }
         if name.starts_with("mcp__") {

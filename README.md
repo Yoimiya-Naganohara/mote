@@ -197,7 +197,7 @@ Configure `mcp_servers` in `config.json`. On startup the agent handshakes each s
 The built-in `job` tool manages shell jobs through a detached runner (`mote job-serve`, started on demand):
 
 - `start`: `command` (shell command), optional `cwd`, `timeout_ms` (0/omitted = unlimited), `label`, `shell`, `env`; returns `job_id`, `log_path`
-- `status`, `wait` (`timeout_ms` default 30000, `0` waits until done; returns `wait_timed_out: true` if still running at the deadline), `list` (current session; `all: true` for every session), `logs` (`lines` tail), `cancel`
+- `status`, `wait` (`timeout_ms` default 30000, `0` waits until done; returns `wait_timed_out: true` if still running at the deadline), `follow` (`job_id`; streams new log lines as `tool_progress` while running, optional `timeout_ms` default 30000 / `0` unlimited, returns the final log tail and `follow_timed_out: true` on deadline), `list` (current session; `all: true` for every session), `logs` (`lines` tail), `cancel`
 
 State lives in `<home>/jobs/jobs/*.json`; logs in `<home>/jobs/logs/*.log`. On Windows the runner is created through WMI (`Win32_Process.Create`) outside the host Job Object; on Unix in its own process group. It exits after 10 idle minutes without running jobs (`MOTE_JOBS_IDLE_MS` overrides). Jobs are tagged with the current session.
 

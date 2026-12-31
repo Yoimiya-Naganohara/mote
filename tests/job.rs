@@ -4,6 +4,7 @@ use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use mote::job;
 use serde_json::{Value, json};
 
 fn temp_dir() -> PathBuf {
@@ -231,6 +232,49 @@ fn background_jobs_start_log_time_out_cancel_and_scope_sessions() {
         assert_eq!(unauthorized["error"], "unauthorized");
     }
 
+    stop_runner(&home);
+}
+
+#[test]
+fn follow_streams_job_log_lines_as_progress() {
+    let home = temp_dir();
+    let command = if cfg!(windows) {
+        "Write-Output first; Start-Sleep -Milliseconds 600; Write-Output second"
+    } else {
+        "echo first; sleep 0.6; echo second"
+    };
+    let started = call(
+        &home,
+        "s1",
+        json!({ "operation": "start", "command": command }),
+    );
+    assert_eq!(started["ok"], true, "{started}");
+    let job_id = started["job"]["id"].as_str().expect("job id").to_owned();
+    let mut progress = Vec::new();
+    let result = job::handle_tool_with_progress(
+        &home,
+        "s1",
+        &json!({ "operation": "follow", "job_id": job_id, "timeout_ms": 10000 }),
+        &|| false,
+        &mut |line| progress.push(line.to_owned()),
+    );
+    assert_eq!(result["ok"], true, "{result}");
+    assert_eq!(result["job"]["state"], "succeeded", "{result}");
+    assert!(
+        result["log"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("second"),
+        "{result}"
+    );
+    assert!(
+        progress.iter().any(|line| line.contains("first")),
+        "{progress:?}"
+    );
+    assert!(
+        progress.iter().any(|line| line.contains("second")),
+        "{progress:?}"
+    );
     stop_runner(&home);
 }
 

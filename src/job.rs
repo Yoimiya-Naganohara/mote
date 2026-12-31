@@ -5,7 +5,7 @@
 //! `<jobs-dir>/runner.json`. Job records and logs are files under the jobs dir.
 use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -487,6 +487,119 @@ fn call_runner(dir: &Path, request: &Value) -> Result<Value, String> {
     }
 }
 
+fn emit_log_update(
+    path: &Path,
+    offset: &mut u64,
+    pending: &mut String,
+    on_progress: &mut dyn FnMut(&str),
+) {
+    let Ok(mut file) = fs::File::open(path) else {
+        return;
+    };
+    if file.seek(SeekFrom::Start(*offset)).is_err() {
+        return;
+    }
+    let mut bytes = Vec::new();
+    if file.read_to_end(&mut bytes).is_err() || bytes.is_empty() {
+        return;
+    }
+    *offset += bytes.len() as u64;
+    pending.push_str(&String::from_utf8_lossy(&bytes));
+    while let Some(position) = pending.find('\n') {
+        let line: String = pending.drain(..=position).collect();
+        let line = line.trim_end_matches(['\r', '\n']);
+        if !line.is_empty() {
+            on_progress(line);
+        }
+    }
+}
+
+fn follow_job(
+    dir: &Path,
+    session: &str,
+    arguments: &Value,
+    should_cancel: &dyn Fn() -> bool,
+    on_progress: &mut dyn FnMut(&str),
+) -> Value {
+    let Some(job_id) = arguments
+        .get("job_id")
+        .and_then(Value::as_str)
+        .filter(|text| !text.trim().is_empty())
+    else {
+        return json!({ "ok": false, "error": "job_id is required" });
+    };
+    let wait_ms = arguments
+        .get("timeout_ms")
+        .and_then(Value::as_u64)
+        .unwrap_or(30000);
+    let deadline = if wait_ms == 0 {
+        None
+    } else {
+        Some(Instant::now() + Duration::from_millis(wait_ms))
+    };
+    let status_request = json!({
+        "operation": "status",
+        "job_id": job_id,
+        "session": session,
+    });
+    let initial = match call_runner(dir, &status_request) {
+        Ok(response) => response,
+        Err(error) => return json!({ "ok": false, "error": error }),
+    };
+    if initial.get("ok").and_then(Value::as_bool) != Some(true) {
+        return initial;
+    }
+    let finished = |response: &Value| response["job"]["state"].as_str() != Some("running");
+    let lines = arguments.get("lines").and_then(Value::as_u64).unwrap_or(80);
+    let logs_request = json!({
+        "operation": "logs",
+        "job_id": job_id,
+        "session": session,
+        "lines": lines,
+    });
+    if finished(&initial) {
+        return call_runner(dir, &logs_request).unwrap_or(initial);
+    }
+    let log_path = initial["job"]["log_path"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    let mut offset = 0u64;
+    let mut pending = String::new();
+    loop {
+        if !log_path.is_empty() {
+            emit_log_update(Path::new(&log_path), &mut offset, &mut pending, on_progress);
+        }
+        if should_cancel() {
+            return json!({ "ok": false, "error": CANCELLED });
+        }
+        let status = match call_runner(dir, &status_request) {
+            Ok(response) => response,
+            Err(error) => return json!({ "ok": false, "error": error }),
+        };
+        if status.get("ok").and_then(Value::as_bool) != Some(true) {
+            return status;
+        }
+        if finished(&status) {
+            if !log_path.is_empty() {
+                emit_log_update(Path::new(&log_path), &mut offset, &mut pending, on_progress);
+            }
+            return call_runner(dir, &logs_request).unwrap_or(status);
+        }
+        if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+            if !log_path.is_empty() {
+                emit_log_update(Path::new(&log_path), &mut offset, &mut pending, on_progress);
+            }
+            let mut response = call_runner(dir, &logs_request).unwrap_or(status);
+            if let Some(object) = response.as_object_mut() {
+                object.insert(String::from("follow_timed_out"), Value::Bool(true));
+            }
+            return response;
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+}
+
 fn wait_for_job(
     dir: &Path,
     session: &str,
@@ -549,6 +662,16 @@ pub fn handle_tool_cancellable(
     arguments: &Value,
     should_cancel: &dyn Fn() -> bool,
 ) -> Value {
+    handle_tool_with_progress(home, session, arguments, should_cancel, &mut |_| {})
+}
+
+pub fn handle_tool_with_progress(
+    home: &Path,
+    session: &str,
+    arguments: &Value,
+    should_cancel: &dyn Fn() -> bool,
+    on_progress: &mut dyn FnMut(&str),
+) -> Value {
     let operation = arguments
         .get("operation")
         .and_then(Value::as_str)
@@ -557,13 +680,16 @@ pub fn handle_tool_cancellable(
         .to_owned();
     if !matches!(
         operation.as_str(),
-        "start" | "status" | "list" | "logs" | "cancel" | "wait"
+        "start" | "status" | "list" | "logs" | "cancel" | "wait" | "follow"
     ) {
-        return json!({ "ok": false, "error": "operation must be one of start, status, list, logs, cancel, wait" });
+        return json!({ "ok": false, "error": "operation must be one of start, status, list, logs, cancel, wait, follow" });
     }
     let dir = home.join("jobs");
     if operation == "wait" {
         return wait_for_job(&dir, session, arguments, should_cancel);
+    }
+    if operation == "follow" {
+        return follow_job(&dir, session, arguments, should_cancel, on_progress);
     }
     if should_cancel() {
         return json!({ "ok": false, "error": CANCELLED });
@@ -584,11 +710,11 @@ pub fn job_tool_definition() -> Value {
         "type": "function",
         "function": {
             "name": "job",
-            "description": "后台任务 长任务 异步任务 job background long-running task / Start and manage background shell jobs that keep running after the agent exits. Operations: start (command required; returns job_id and log_path), status (job_id), wait (job_id; blocks until done or timeout_ms, default 30000, 0 waits until done), list (current session jobs; all=true for all sessions), logs (job_id, optional lines tail), cancel (job_id). Optional start params: cwd, timeout_ms (0 or omitted means no timeout), label, shell, env.",
+            "description": "后台任务 长任务 异步任务 job background long-running task / Start and manage background shell jobs that keep running after the agent exits. Operations: start (command required; returns job_id and log_path), status (job_id), wait (job_id; blocks until done or timeout_ms, default 30000, 0 waits until done), follow (job_id; blocks and streams new log lines as progress while running, optional timeout_ms default 30000, 0 waits until done, returns final log tail), list (current session jobs; all=true for all sessions), logs (job_id, optional lines tail), cancel (job_id). Optional start params: cwd, timeout_ms (0 or omitted means no timeout), label, shell, env.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "operation": { "type": "string", "enum": ["start", "status", "wait", "list", "logs", "cancel"] },
+                    "operation": { "type": "string", "enum": ["start", "status", "wait", "follow", "list", "logs", "cancel"] },
                     "command": { "type": "string" },
                     "cwd": { "type": "string" },
                     "timeout_ms": { "type": "integer", "minimum": 0, "description": "For start: run timeout (0/omitted = unlimited). For wait: wait limit in ms (default 30000, 0 = wait until done)." },

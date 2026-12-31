@@ -609,6 +609,22 @@ fn http_bridge_auth_stream_cancel_and_sessions_work() {
 }
 
 #[test]
+fn serve_client_sdk_works() {
+    if !node_available() {
+        return;
+    }
+    let script = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("serve-client.js");
+    let status = Command::new("node")
+        .arg(&script)
+        .env("MOTE_BIN", env!("CARGO_BIN_EXE_mote"))
+        .status()
+        .expect("run serve client integration test");
+    assert!(status.success(), "serve client test failed: {status:?}");
+}
+
+#[test]
 fn serve_protocol_schema_is_valid_json() {
     let schema: Value = serde_json::from_str(include_str!("../docs/serve-protocol.schema.json"))
         .expect("serve protocol schema JSON");

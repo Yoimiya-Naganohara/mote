@@ -123,6 +123,24 @@ For `send`, events are `text_delta`, `tool_call`, `tool_progress`, `tool_result`
 
 `list_sessions` keeps the legacy `sessions: [id]` array and adds `details: [{id,title,updated_at,message_count}]` (title falls back to the first user message when unset). `rename` can update `title` and/or move the session file to `new_session`; `delete` removes the session and metadata; `export` returns `{type:"export", session, title, updated_at, message_count, messages}`. Management requests reply with `tools`, `sessions`, `context`, `renamed`, `deleted`, `export`, `reloaded` or `error`. Protocol version is currently `1`; the machine-readable v1 schema is in `docs/serve-protocol.schema.json`.
 
+### Node SDK example
+
+`examples/serve-client.js` provides a dependency-free `MoteClient` wrapper over the JSONL `serve` protocol (`examples/serve-client.d.ts` has TypeScript declarations):
+
+```js
+const { MoteClient } = require('./examples/serve-client.js');
+const client = new MoteClient({ cwd: process.cwd() });
+const hello = await client.hello();
+const controller = new AbortController();
+const answer = await client.send('demo', 'hello', {
+  signal: controller.signal,
+  onEvent: (event) => console.log(event.event),
+});
+await client.close();
+```
+
+It exposes `hello`, `send` (with events + abort-to-cancel), `cancel`, `listSessions`, `rename`, `deleteSession`, `exportSession`, `inspect`, `mount`, `unmount`, `reload`.
+
 ### HTTP bridge example
 
 `node examples/http-bridge.js [port]` wraps a local `mote serve` child process with a small HTTP/SSE adapter (default `127.0.0.1:8787`):

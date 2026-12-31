@@ -283,29 +283,37 @@ impl ProcessProvider {
 mod tests {
     use super::*;
 
+    fn provider_command(windows_script: &str, unix_script: &str) -> Option<(String, Vec<String>)> {
+        if cfg!(windows) {
+            let available = std::process::Command::new("node")
+                .arg("--version")
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .map(|status| status.success())
+                .unwrap_or(false);
+            if !available {
+                return None;
+            }
+            Some((
+                String::from("node"),
+                vec![String::from("-e"), String::from(windows_script)],
+            ))
+        } else {
+            Some((
+                String::from("sh"),
+                vec![String::from("-c"), String::from(unix_script)],
+            ))
+        }
+    }
+
     #[test]
     fn process_provider_reads_ndjson_events() {
-        let (command, args) = if cfg!(windows) {
-            (
-                String::from("powershell.exe"),
-                vec![
-                    String::from("-NoProfile"),
-                    String::from("-Command"),
-                    String::from(
-                        "Write-Output '{\"type\":\"text_delta\",\"text\":\"ok\"}'; Write-Output '{\"type\":\"done\"}'",
-                    ),
-                ],
-            )
-        } else {
-            (
-                String::from("sh"),
-                vec![
-                    String::from("-c"),
-                    String::from(
-                        "printf '%s\\n' '{\"type\":\"text_delta\",\"text\":\"ok\"}' '{\"type\":\"done\"}'",
-                    ),
-                ],
-            )
+        let Some((command, args)) = provider_command(
+            "process.stdout.write(JSON.stringify({type:'text_delta',text:'ok'})+'\\n'); process.stdout.write(JSON.stringify({type:'done'})+'\\n');",
+            "printf '%s\\n' '{\"type\":\"text_delta\",\"text\":\"ok\"}' '{\"type\":\"done\"}'",
+        ) else {
+            return;
         };
         let provider = ProcessProvider {
             command,
@@ -325,27 +333,11 @@ mod tests {
 
     #[test]
     fn process_provider_streams_text_before_process_exit() {
-        let (command, args) = if cfg!(windows) {
-            (
-                String::from("powershell.exe"),
-                vec![
-                    String::from("-NoProfile"),
-                    String::from("-Command"),
-                    String::from(
-                        "Write-Output '{\"type\":\"text_delta\",\"text\":\"early\"}'; Start-Sleep -Milliseconds 1200; Write-Output '{\"type\":\"done\"}'",
-                    ),
-                ],
-            )
-        } else {
-            (
-                String::from("sh"),
-                vec![
-                    String::from("-c"),
-                    String::from(
-                        "printf '%s\\n' '{\"type\":\"text_delta\",\"text\":\"early\"}'; sleep 1.2; printf '%s\\n' '{\"type\":\"done\"}'",
-                    ),
-                ],
-            )
+        let Some((command, args)) = provider_command(
+            "process.stdout.write(JSON.stringify({type:'text_delta',text:'early'})+'\\n'); setTimeout(()=>process.stdout.write(JSON.stringify({type:'done'})+'\\n'),1200);",
+            "printf '%s\\n' '{\"type\":\"text_delta\",\"text\":\"early\"}'; sleep 1.2; printf '%s\\n' '{\"type\":\"done\"}'",
+        ) else {
+            return;
         };
         let provider = ProcessProvider {
             command,
@@ -382,27 +374,11 @@ mod tests {
 
     #[test]
     fn process_provider_reports_error_events_and_timeouts() {
-        let (command, args) = if cfg!(windows) {
-            (
-                String::from("powershell.exe"),
-                vec![
-                    String::from("-NoProfile"),
-                    String::from("-Command"),
-                    String::from(
-                        "Write-Output '{\"type\":\"error\",\"message\":\"bad-provider\"}'",
-                    ),
-                ],
-            )
-        } else {
-            (
-                String::from("sh"),
-                vec![
-                    String::from("-c"),
-                    String::from(
-                        "printf '%s\\n' '{\"type\":\"error\",\"message\":\"bad-provider\"}'",
-                    ),
-                ],
-            )
+        let Some((command, args)) = provider_command(
+            "process.stdout.write(JSON.stringify({type:'error',message:'bad-provider'})+'\\n');",
+            "printf '%s\\n' '{\"type\":\"error\",\"message\":\"bad-provider\"}'",
+        ) else {
+            return;
         };
         let provider = ProcessProvider {
             command,
@@ -417,20 +393,9 @@ mod tests {
             .expect_err("error event");
         assert!(error.contains("bad-provider"), "{error}");
 
-        let (command, args) = if cfg!(windows) {
-            (
-                String::from("powershell.exe"),
-                vec![
-                    String::from("-NoProfile"),
-                    String::from("-Command"),
-                    String::from("Start-Sleep -Seconds 20"),
-                ],
-            )
-        } else {
-            (
-                String::from("sh"),
-                vec![String::from("-c"), String::from("sleep 20")],
-            )
+        let Some((command, args)) = provider_command("setTimeout(()=>{},20000);", "sleep 20")
+        else {
+            return;
         };
         let provider = ProcessProvider {
             command,

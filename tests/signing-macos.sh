@@ -38,7 +38,8 @@ openssl pkcs12 -export \
   -name "Mote Test Signing" >/dev/null 2>&1
 
 export MOTE_MACOS_SIGN_IDENTITY="Mote Test Signing"
-export MOTE_MACOS_CERT_P12_BASE64="$(base64 < "$work_dir/cert.p12" | tr -d '\n')"
+MOTE_MACOS_CERT_P12_BASE64="$(base64 < "$work_dir/cert.p12" | tr -d '\n')"
+export MOTE_MACOS_CERT_P12_BASE64
 export MOTE_MACOS_CERT_PASSWORD="certpass"
 export MOTE_MACOS_KEYCHAIN_PASSWORD="keychainpass"
 

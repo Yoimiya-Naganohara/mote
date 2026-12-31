@@ -743,6 +743,8 @@ for (const required of [
   'cargo deny --locked check all',
   'bash scripts/install-cargo-machete.sh',
   'run: cargo machete --skip-target-dir',
+  'bash scripts/install-cargo-semver-checks.sh',
+  'run: bash scripts/check-semver.sh',
   'tool: shellcheck',
   'bash scripts/install-actionlint.sh',
   'run: actionlint',
@@ -843,6 +845,44 @@ if (
     'cargo-machete installer must pin version 0.10.1 and verify its SHA-256 checksum',
   );
 }
+
+const cargoSemverChecksScriptPath = path.join(
+  repo,
+  'scripts',
+  'install-cargo-semver-checks.sh',
+);
+if (!fs.existsSync(cargoSemverChecksScriptPath)) {
+  throw new Error('scripts/install-cargo-semver-checks.sh is missing');
+}
+const cargoSemverChecksScript = fs.readFileSync(cargoSemverChecksScriptPath, 'utf8');
+if (
+  !cargoSemverChecksScript.includes('0.52.0') ||
+  !cargoSemverChecksScript.includes(
+    '4fc67b86b97db25d0bb8b0b0b90210cdf59289c19af5b2ab75e1f6b6c2afc771',
+  ) ||
+  !cargoSemverChecksScript.includes('sha256sum -c -') ||
+  !cargoSemverChecksScript.includes('GITHUB_PATH')
+) {
+  throw new Error(
+    'cargo-semver-checks installer must pin version 0.52.0 and verify its SHA-256 checksum',
+  );
+}
+const checkSemverPath = path.join(repo, 'scripts', 'check-semver.sh');
+if (!fs.existsSync(checkSemverPath)) {
+  throw new Error('scripts/check-semver.sh is missing');
+}
+const checkSemverScript = fs.readFileSync(checkSemverPath, 'utf8');
+for (const required of [
+  'git tag --points-at HEAD',
+  'git describe --tags --abbrev=0 HEAD^',
+  'git describe --tags --abbrev=0 HEAD',
+  'cargo semver-checks --baseline-rev "$baseline"',
+]) {
+  if (!checkSemverScript.includes(required)) {
+    throw new Error(`check-semver.sh is missing required content: ${required}`);
+  }
+}
+
 const pssaInstallerPath = path.join(repo, 'scripts', 'install-psscriptanalyzer.ps1');
 const pssaLintPath = path.join(repo, 'scripts', 'lint-powershell.ps1');
 for (const scriptPath of [pssaInstallerPath, pssaLintPath]) {
@@ -939,6 +979,8 @@ for (const required of [
   'cargo deny --locked check all',
   'bash scripts/install-cargo-machete.sh',
   'run: cargo machete --skip-target-dir',
+  'bash scripts/install-cargo-semver-checks.sh',
+  'run: bash scripts/check-semver.sh',
   'node tests/workflow-pins.js',
   'bash scripts/install-gitleaks.sh',
   'gitleaks git --redact --no-banner --exit-code 1 .',
@@ -955,11 +997,14 @@ for (const [file, workflow] of [
   if (!denyJob) throw new Error(`${file}: deny job is missing`);
   const denyText = denyJob.join('\n');
   for (const required of [
+    'fetch-depth: 0',
     'bash scripts/install-cargo-machete.sh',
     'run: cargo machete --skip-target-dir',
+    'bash scripts/install-cargo-semver-checks.sh',
+    'run: bash scripts/check-semver.sh',
   ]) {
     if (!denyText.includes(required)) {
-      throw new Error(`${file}: deny job is missing cargo-machete content: ${required}`);
+      throw new Error(`${file}: deny job is missing required content: ${required}`);
     }
   }
 }

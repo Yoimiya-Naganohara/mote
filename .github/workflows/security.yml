@@ -28,7 +28,7 @@ jobs:
       - run: cargo audit
 
   deny:
-    timeout-minutes: 10
+    timeout-minutes: 15
     permissions:
       contents: read
     runs-on: ubuntu-latest
@@ -36,6 +36,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # 1.101.0
         with:
           toolchain: 1.101.0
@@ -49,6 +50,10 @@ jobs:
         run: bash scripts/install-cargo-machete.sh
       - name: Check unused dependencies
         run: cargo machete --skip-target-dir
+      - name: Install pinned cargo-semver-checks
+        run: bash scripts/install-cargo-semver-checks.sh
+      - name: Check API compatibility
+        run: bash scripts/check-semver.sh
 
   policy:
     timeout-minutes: 10

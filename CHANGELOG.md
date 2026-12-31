@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.37 — 2027-01-01
+
+### Security
+- Add pinned `cargo-semver-checks` v0.52.0 API compatibility checks via checksum-verified `scripts/install-cargo-semver-checks.sh` and `scripts/check-semver.sh`; CI and Security `deny` jobs fetch full history and compare against the previous release tag when HEAD is tagged (otherwise the latest reachable tag), while workflow policy tests enforce installer pins/hash, baseline logic, full-history checkout and commands.
+
 ## 0.3.36 — 2026-12-31
 
 ### Security

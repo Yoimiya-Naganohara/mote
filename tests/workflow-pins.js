@@ -27,6 +27,13 @@ const allowedActionRepositories = new Set([
   'taiki-e/install-action',
 ]);
 
+// Action repositories allowed to use a non-version comment shape.
+const expectedNonVersionActionComments = new Map([
+  ['dtolnay/rust-toolchain', /^\d+\.\d+\.\d+$/],
+  ['taiki-e/install-action', /^[a-z0-9-]+$/],
+]);
+const nonVersionActionCommentUses = new Map();
+
 let pinned = 0;
 let jobs = 0;
 
@@ -157,9 +164,12 @@ for (const file of files) {
   const full = path.join(workflowDir, file);
   const lines = fs.readFileSync(full, 'utf8').split(/\r?\n/);
   for (let index = 0; index < lines.length; index += 1) {
-    const match = lines[index].match(/^\s*(?:-\s*)?uses:\s*(\S+)/);
+    const match = lines[index].match(
+      /^\s*(?:-\s+)?uses:\s*([^\s#]+)(?:\s+#\s*(.*?))?\s*$/,
+    );
     if (!match) continue;
     const target = match[1];
+    const comment = (match[2] || '').trim();
     if (target.startsWith('./')) continue;
     if (target.startsWith('docker://')) {
       throw new Error(`${file}:${index + 1}: docker actions are not allowlisted: ${target}`);
@@ -183,6 +193,19 @@ for (const file of files) {
     if (!/^[0-9a-f]{40}$/.test(ref)) {
       throw new Error(
         `${file}:${index + 1}: ${action} must be pinned to a 40-char commit SHA, got ${ref}`,
+      );
+    }
+    const versionComment = comment.match(/^v(\d+(?:\.\d+){0,2})$/);
+    if (!versionComment) {
+      const allowlistPattern = expectedNonVersionActionComments.get(repository);
+      if (!allowlistPattern || !allowlistPattern.test(comment)) {
+        throw new Error(
+          `${file}:${index + 1}: action ${repository}@${ref} must have a parseable # v<version> comment or an allowlisted non-version comment, got ${comment ? `# ${comment}` : 'no comment'}`,
+        );
+      }
+      nonVersionActionCommentUses.set(
+        repository,
+        (nonVersionActionCommentUses.get(repository) ?? 0) + 1,
       );
     }
     pinned += 1;
@@ -236,6 +259,11 @@ for (const file of files) {
   }
   finishJob();
   if (fileJobs === 0) throw new Error(`${file}: no jobs found`);
+}
+for (const repository of expectedNonVersionActionComments.keys()) {
+  if (!nonVersionActionCommentUses.has(repository)) {
+    throw new Error(`non-version action comment allowlist entry ${repository} is unused`);
+  }
 }
 
 const pinnedToolVersions = {
@@ -1071,6 +1099,10 @@ for (const required of [
   '/releases/latest',
   '/tags?per_page=100',
   'workflow action',
+  'nonVersionActionCommentAllowlist',
+  'dtolnay/rust-toolchain',
+  'taiki-e/install-action',
+  'must have a parseable # v<version> comment',
 ]) {
   if (!versionDriftScript.includes(required)) {
     throw new Error(`audit-version-drift.js is missing required content: ${required}`);
@@ -1086,6 +1118,9 @@ for (const required of [
   'selectLatestActionVersion',
   'evaluateActionPin',
   'workflow action',
+  'nonVersionActionCommentAllowlist',
+  'missing comment',
+  'non-SHA ref',
 ]) {
   if (!versionDriftTest.includes(required)) {
     throw new Error(`audit-version-drift helper tests are missing required content: ${required}`);

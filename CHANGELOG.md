@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.44 — 2027-01-01
+
+### Security
+- Enforce action comment policy in both `scripts/audit-version-drift.js` and `tests/workflow-pins.js`: every external action pin must carry a parseable `# vX[.Y[.Z]]` version comment or a comment matching the controlled non-version allowlist (`dtolnay/rust-toolchain` toolchain version and `taiki-e/install-action` tool name), and external pins must be 40-char SHAs; missing, malformed or conflicting comments are rejected, unused allowlist entries fail policy, and offline tests cover every rejection path.
+
 ## 0.3.43 — 2027-01-01
 
 ### Security

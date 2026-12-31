@@ -35,6 +35,11 @@ const cratesToolNames = new Set(['cargo-audit', 'cargo-deny', 'cargo-llvm-cov'])
 const githubToolRepos = {
   shellcheck: 'koalaman/shellcheck',
 };
+// Non-version action comments are only allowed for these repositories and shapes.
+const nonVersionActionCommentAllowlist = {
+  'dtolnay/rust-toolchain': /^\d+\.\d+\.\d+$/,
+  'taiki-e/install-action': /^[a-z0-9-]+$/,
+};
 
 function read(relativePath) {
   return fs.readFileSync(path.join(repo, relativePath), 'utf8').replace(/\r\n/g, '\n');
@@ -97,17 +102,33 @@ function parseWorkflowActionPins(text) {
     const match = line.match(/^\s*(?:-\s+)?uses:\s*([^\s#]+)(?:\s+#\s*(.*?))?\s*$/);
     if (!match) continue;
     const target = match[1];
-    if (target.startsWith('./') || target.startsWith('docker://')) continue;
+    if (target.startsWith('./')) continue;
+    if (target.startsWith('docker://')) {
+      throw new Error(`docker actions are not supported by action drift audit: ${target}`);
+    }
     const at = target.lastIndexOf('@');
-    if (at <= 0) continue;
+    if (at <= 0) {
+      throw new Error(`external workflow action is missing a 40-char SHA pin: ${target}`);
+    }
     const action = target.slice(0, at);
     const sha = target.slice(at + 1);
-    if (!/^[0-9a-f]{40}$/.test(sha)) continue;
     const segments = action.split('/');
-    if (segments.length < 2 || !segments[0] || !segments[1]) continue;
+    if (segments.length < 2 || !segments[0] || !segments[1]) {
+      throw new Error(`external workflow action must use owner/repo: ${target}`);
+    }
     const repository = `${segments[0]}/${segments[1]}`;
+    if (!/^[0-9a-f]{40}$/.test(sha)) {
+      throw new Error(`workflow action ${repository} must be pinned to a 40-char SHA, got ${sha}`);
+    }
     const comment = (match[2] || '').trim();
     const versionMatch = comment.match(/^v(\d+(?:\.\d+){0,2})$/);
+    const allowlistPattern = nonVersionActionCommentAllowlist[repository];
+    const allowlistedComment = allowlistPattern ? allowlistPattern.test(comment) : false;
+    if (!versionMatch && !allowlistedComment) {
+      throw new Error(
+        `workflow action ${repository}@${sha.slice(0, 12)} must have a parseable # v<version> comment or be in the non-version comment allowlist (got ${comment ? `# ${comment}` : 'no comment'})`,
+      );
+    }
     const version = versionMatch ? versionMatch[1] : null;
     const key = `${repository}@${sha}`;
     const existing = pins.get(key);
@@ -525,6 +546,7 @@ async function main() {
 module.exports = {
   compareVersions,
   evaluateActionPin,
+  nonVersionActionCommentAllowlist,
   normalizeVersion,
   parseCargoDryRun,
   parseInstallerScript,

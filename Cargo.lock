@@ -192,7 +192,7 @@ dependencies = [
 
 [[package]]
 name = "mote"
-version = "0.3.43"
+version = "0.3.44"
 dependencies = [
  "libc",
  "serde",

@@ -2,6 +2,7 @@
 const {
   compareVersions,
   evaluateActionPin,
+  nonVersionActionCommentAllowlist,
   normalizeVersion,
   parseCargoDryRun,
   parseInstallerScript,
@@ -135,11 +136,34 @@ const actionPins = parseWorkflowActionPins(
     `      - uses: dtolnay/rust-toolchain@${actionShaC} # 1.101.0`,
     `      - uses: taiki-e/install-action@${actionShaD} # cargo-audit`,
     '      - uses: ./local-action',
-    '      - uses: actions/checkout@main # v7.0.1',
   ].join('\n'),
 );
 if (actionPins.length !== 4) {
   throw new Error(`parseWorkflowActionPins must dedupe SHA pins, got ${actionPins.length}`);
+}
+if (
+  Object.keys(nonVersionActionCommentAllowlist).sort().join(',') !==
+  'dtolnay/rust-toolchain,taiki-e/install-action'
+) {
+  throw new Error('non-version action comment allowlist must stay narrowly controlled');
+}
+for (const [sampleLine, label] of [
+  [`      - uses: actions/checkout@${actionShaA}`, 'missing comment'],
+  [`      - uses: actions/checkout@${actionShaA} # 7.0.1`, 'missing v prefix'],
+  [`      - uses: actions/checkout@${actionShaA} # v7.0.1 extra`, 'extra comment text'],
+  [`      - uses: dtolnay/rust-toolchain@${actionShaC} # toolchain`, 'malformed allowlisted comment'],
+  [`      - uses: taiki-e/install-action@${actionShaD} # Bad Tool Name`, 'malformed allowlisted tool comment'],
+  ['      - uses: actions/checkout@main # v7.0.1', 'non-SHA ref'],
+]) {
+  let rejected = false;
+  try {
+    parseWorkflowActionPins(sampleLine);
+  } catch {
+    rejected = true;
+  }
+  if (!rejected) {
+    throw new Error(`parseWorkflowActionPins must reject ${label}: ${sampleLine}`);
+  }
 }
 const checkoutPin = actionPins.find((pin) => pin.repository === 'actions/checkout');
 const codeqlPin = actionPins.find((pin) => pin.repository === 'github/codeql-action');

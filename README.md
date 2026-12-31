@@ -112,6 +112,16 @@ mote job '{"operation":"start","command":"echo hi"}'
 
 For `send`, events are `text_delta`, `tool_call`, `tool_progress`, `tool_result`, then `done` or `error`, each carrying the request `id` and `session`. Management requests reply with `tools`, `sessions`, `context`, `reloaded` or `error`. Protocol version is currently `1`. The machine-readable v1 schema is in `docs/serve-protocol.schema.json`.
 
+### HTTP bridge example
+
+`node examples/http-bridge.js [port]` wraps a local `mote serve` child process with a small HTTP/SSE adapter (default `127.0.0.1:8787`):
+
+- `GET /health`, `GET /tools`, `GET /sessions`
+- `POST /inspect` with `{session, prompt}`
+- `POST /send` with `{session, text}` → `text/event-stream` forwarding `tool_call`, `tool_progress`, `tool_result`, `text_delta`, `done` / `error`
+
+It is a local example; add authentication/TLS at a reverse proxy before exposing it beyond localhost.
+
 ## Dynamic mounting
 
 - Extension manifest directories are rescanned at the start of every turn: dropping or removing a `*.tool.json` in a configured extension directory takes effect on the next turn with no restart, and an invalid manifest only warns while keeping the previous catalog.
@@ -150,7 +160,7 @@ Contract:
 
 When one assistant turn emits multiple tool calls, independent calls run concurrently and their results are stored and emitted in the original call order. Batches containing `tool_find` stay sequential so lazy tool activation remains deterministic.
 
-Examples in `examples/`: `echo.tool.json` + `echo.js` (basic contract), `echo-worker.tool.json` + `echo-worker.js` (persistent worker contract), `memory.tool.json` + `memory.js` (a small JSON-file long-term memory extension, no core changes), and `devtools/` (`read_file`, `write_file`, `sh` backed by `devtools.js`). Paths in manifest `args` resolve from the current working directory; run from the repo root or use absolute paths / `cwd`. Tool output larger than `max_tool_output_bytes` (default 64 KiB; `0` disables) is written in full to `<home>/artifacts/` and the model gets the head plus the artifact path.
+Examples in `examples/`: `echo.tool.json` + `echo.js` (basic contract), `echo-worker.tool.json` + `echo-worker.js` (persistent worker contract), `memory.tool.json` + `memory.js` (a small JSON-file long-term memory extension, no core changes), `devtools/` (`read_file`, `write_file`, `sh` backed by `devtools.js`), and `http-bridge.js` (local HTTP/SSE adapter around `mote serve`). Paths in manifest `args` resolve from the current working directory; run from the repo root or use absolute paths / `cwd`. Tool output larger than `max_tool_output_bytes` (default 64 KiB; `0` disables) is written in full to `<home>/artifacts/` and the model gets the head plus the artifact path.
 
 ## Hooks
 

@@ -153,24 +153,13 @@ function verifyChecksum(data, checksumText, assetName) {
 }
 
 function extractArchive(archivePath, extension, destination) {
-  let result;
-  if (extension === 'zip') {
-    const quote = (value) => `'${String(value).replace(/'/g, "''")}'`;
-    result = spawnSync(
-      'powershell.exe',
-      [
-        '-NoProfile',
-        '-NonInteractive',
-        '-Command',
-        `Expand-Archive -LiteralPath ${quote(archivePath)} -DestinationPath ${quote(destination)} -Force`,
-      ],
-      { stdio: 'inherit' },
-    );
-  } else {
-    result = spawnSync('tar', ['-xzf', archivePath, '-C', destination], {
-      stdio: 'inherit',
-    });
-  }
+  const args =
+    process.platform === 'win32'
+      ? ['-xf', archivePath, '-C', destination]
+      : extension === 'zip'
+        ? ['-xf', archivePath, '-C', destination]
+        : ['-xzf', archivePath, '-C', destination];
+  const result = spawnSync('tar', args, { stdio: 'inherit' });
   if (result.error) throw new Error(`extract failed: ${result.error.message}`);
   if (result.status !== 0) throw new Error(`extract failed with exit code ${result.status}`);
 }

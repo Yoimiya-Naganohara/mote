@@ -73,6 +73,40 @@ mod tests {
     }
 
     #[test]
+    fn process_returns_after_child_exit_even_if_descendant_holds_pipes() {
+        if !std::process::Command::new("node")
+            .arg("--version")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .map(|status| status.success())
+            .unwrap_or(false)
+        {
+            return;
+        }
+        let script = "const {spawn}=require('node:child_process');\
+            spawn(process.execPath,['-e','setTimeout(()=>{},3000)'],{stdio:'inherit',detached:true}).unref();\
+            console.log('parent-done');process.exit(0);";
+        let started = Instant::now();
+        let output = run_process(
+            "node",
+            &[String::from("-e"), String::from(script)],
+            Vec::new(),
+            None,
+            "",
+            5000,
+        )
+        .expect("run process");
+        let elapsed = started.elapsed();
+        assert!(output.status.success(), "{output:?}");
+        assert!(output.stdout.contains("parent-done"), "{}", output.stdout);
+        assert!(
+            elapsed < Duration::from_millis(2500),
+            "waited too long for descendant-held pipe: {elapsed:?}"
+        );
+    }
+
+    #[test]
     fn child_env_strips_secret_variables() {
         let manifest = shell_manifest("x", &[]);
         let env = child_env(&manifest);

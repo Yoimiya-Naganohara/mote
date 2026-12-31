@@ -1,8 +1,16 @@
 use std::io::{Read, Write};
 use std::process::{Command, ExitStatus, Stdio};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+/// How long to wait for stdout/stderr pipes after the child itself exits.
+/// A descendant may keep the pipe open indefinitely; waiting forever would
+/// hang the whole agent even though the tool command already finished.
+const PIPE_DRAIN_GRACE: Duration = Duration::from_secs(1);
+
+#[derive(Debug)]
 pub struct ProcessOutput {
     pub status: ExitStatus,
     pub stdout: String,
@@ -70,8 +78,8 @@ pub fn run_process(
     }
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
-    let out_handle = thread::spawn(move || read_all(stdout));
-    let err_handle = thread::spawn(move || read_all(stderr));
+    let (out_buf, out_done) = spawn_capture(stdout);
+    let (err_buf, err_done) = spawn_capture(stderr);
 
     let deadline = Instant::now() + Duration::from_millis(timeout_ms);
     let status = loop {
@@ -89,8 +97,11 @@ pub fn run_process(
         }
         thread::sleep(Duration::from_millis(10));
     };
-    let stdout = out_handle.join().unwrap_or_default();
-    let stderr = err_handle.join().unwrap_or_default();
+    let drain_deadline = Instant::now() + PIPE_DRAIN_GRACE;
+    wait_capture(&out_done, drain_deadline);
+    wait_capture(&err_done, drain_deadline);
+    let stdout = captured_text(&out_buf);
+    let stderr = captured_text(&err_buf);
     Ok(ProcessOutput {
         status,
         stdout,
@@ -98,11 +109,39 @@ pub fn run_process(
     })
 }
 
-fn read_all<R: Read + Send + 'static>(pipe: Option<R>) -> String {
-    let Some(mut pipe) = pipe else {
-        return String::new();
-    };
-    let mut bytes = Vec::new();
-    let _ = pipe.read_to_end(&mut bytes);
+fn spawn_capture<R: Read + Send + 'static>(
+    pipe: Option<R>,
+) -> (Arc<Mutex<Vec<u8>>>, mpsc::Receiver<()>) {
+    let buffer = Arc::new(Mutex::new(Vec::new()));
+    let (done, finished) = mpsc::channel();
+    let target = buffer.clone();
+    thread::spawn(move || {
+        if let Some(mut pipe) = pipe {
+            let mut chunk = [0u8; 8192];
+            loop {
+                match pipe.read(&mut chunk) {
+                    Ok(0) | Err(_) => break,
+                    Ok(read) => target
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .extend_from_slice(&chunk[..read]),
+                }
+            }
+        }
+        let _ = done.send(());
+    });
+    (buffer, finished)
+}
+
+fn wait_capture(finished: &mpsc::Receiver<()>, deadline: Instant) {
+    match finished.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+        Ok(()) | Err(RecvTimeoutError::Timeout) | Err(RecvTimeoutError::Disconnected) => {}
+    }
+}
+
+fn captured_text(buffer: &Arc<Mutex<Vec<u8>>>) -> String {
+    let bytes = buffer
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     String::from_utf8_lossy(&bytes).into_owned()
 }

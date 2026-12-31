@@ -1,0 +1,15 @@
+{
+  "name": "hello",
+  "description": "Say hello using the `name` argument (portable extension package example).",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "name": { "type": "string", "description": "Name to greet." }
+    }
+  },
+  "command": "node",
+  "args": [
+    "-e",
+    "let s='';process.stdin.on('data',c=>s+=c).on('end',()=>{let a={};try{a=JSON.parse(s)}catch{}process.stdout.write('hello '+(a.name||'world'))})"
+  ]
+}

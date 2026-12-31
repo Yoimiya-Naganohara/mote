@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.38 — 2027-01-01
+
+### Security
+- Add an explicit GitHub Action repository allowlist to workflow policy tests (`actions/attest-build-provenance`, `actions/checkout`, `actions/dependency-review-action`, `actions/download-artifact`, `actions/setup-node`, `actions/upload-artifact`, `dtolnay/rust-toolchain`, `github/codeql-action`, `taiki-e/install-action`); every external `uses:` must match the allowlist and `docker://` actions are rejected in addition to 40-char commit SHA pinning.
+
 ## 0.3.37 — 2027-01-01
 
 ### Security

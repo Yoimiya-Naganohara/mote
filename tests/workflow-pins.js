@@ -1,5 +1,6 @@
 // Policy test for .github/workflows:
 // - every external GitHub Action is pinned to an immutable 40-char commit SHA
+// - every external action repository is on the explicit allowlist
 // - workflows declare deny-all top-level permissions and only safe triggers
 // - every job has explicit least-privilege permissions and a timeout-minutes in 1..=60
 // - every checkout step disables persisted credentials
@@ -13,6 +14,18 @@ const files = fs
   .readdirSync(workflowDir)
   .filter((name) => name.endsWith('.yml') || name.endsWith('.yaml'))
   .sort();
+
+const allowedActionRepositories = new Set([
+  'actions/attest-build-provenance',
+  'actions/checkout',
+  'actions/dependency-review-action',
+  'actions/download-artifact',
+  'actions/setup-node',
+  'actions/upload-artifact',
+  'dtolnay/rust-toolchain',
+  'github/codeql-action',
+  'taiki-e/install-action',
+]);
 
 let pinned = 0;
 let jobs = 0;
@@ -147,13 +160,26 @@ for (const file of files) {
     const match = lines[index].match(/^\s*(?:-\s*)?uses:\s*(\S+)/);
     if (!match) continue;
     const target = match[1];
-    if (target.startsWith('./') || target.startsWith('docker://')) continue;
+    if (target.startsWith('./')) continue;
+    if (target.startsWith('docker://')) {
+      throw new Error(`${file}:${index + 1}: docker actions are not allowlisted: ${target}`);
+    }
     const at = target.lastIndexOf('@');
     if (at <= 0) {
       throw new Error(`${file}:${index + 1}: action is missing a ref: ${target}`);
     }
     const action = target.slice(0, at);
     const ref = target.slice(at + 1);
+    const segments = action.split('/');
+    if (segments.length < 2 || !segments[0] || !segments[1]) {
+      throw new Error(`${file}:${index + 1}: action must use owner/repo/path: ${action}`);
+    }
+    const repository = `${segments[0]}/${segments[1]}`;
+    if (!allowedActionRepositories.has(repository)) {
+      throw new Error(
+        `${file}:${index + 1}: action repository ${repository} is not allowlisted`,
+      );
+    }
     if (!/^[0-9a-f]{40}$/.test(ref)) {
       throw new Error(
         `${file}:${index + 1}: ${action} must be pinned to a 40-char commit SHA, got ${ref}`,

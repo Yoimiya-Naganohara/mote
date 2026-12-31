@@ -146,7 +146,7 @@ for (const required of [
   'release-artifacts/*.cdx.json',
   'Attest SBOM',
   'SHA256SUMS',
-  'scripts/smoke-release.sh',
+  'node scripts/verify-release.js',
 ]) {
   if (!release.includes(required)) {
     throw new Error(`release workflow is missing required step content: ${required}`);

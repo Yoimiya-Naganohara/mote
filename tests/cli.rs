@@ -660,6 +660,21 @@ fn anthropic_provider_adapter_works_end_to_end() {
 }
 
 #[test]
+fn release_verifier_script_works() {
+    if !node_available() {
+        return;
+    }
+    let script = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("verify-release.js");
+    let status = Command::new("node")
+        .arg(&script)
+        .status()
+        .expect("run release verifier test");
+    assert!(status.success(), "release verifier test failed: {status:?}");
+}
+
+#[test]
 fn release_installer_script_works() {
     if !node_available() {
         return;

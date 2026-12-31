@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.11 — 2026-12-31
+
+### Security
+- Add `scripts/verify-release.js` as a unified release verifier: validates `SHA256SUMS` and per-archive `.sha256` sidecars, SBOM structure, `gh attestation verify` for all four archives + SBOM, and extraction/smoke checks (including Linux `mote --version`). The Release publish job runs it before publishing; mock tests cover success, tampered checksums and attestation failure.
+
 ## 0.3.10 — 2026-12-31
 
 ### Security

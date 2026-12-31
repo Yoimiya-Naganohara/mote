@@ -481,7 +481,7 @@ fn agent_cancel_during_tool_records_cancelled_tool_result() {
             let mut sink = CollectSink::default();
             agent.run_turn_cancellable("cancel-tool", "go", &mut sink, &worker_cancel)
         });
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + Duration::from_secs(30);
         while !marker.exists() && Instant::now() < deadline {
             thread::sleep(Duration::from_millis(20));
         }

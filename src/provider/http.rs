@@ -96,16 +96,15 @@ fn http_agent(timeout_ms: u64) -> ureq::Agent {
     {
         return agent.clone();
     }
-    let agent = if timeout_ms == 0 {
-        ureq::AgentBuilder::new().build()
-    } else {
+    let mut builder = ureq::Agent::config_builder().http_status_as_error(false);
+    if timeout_ms > 0 {
         let timeout = Duration::from_millis(timeout_ms);
-        ureq::AgentBuilder::new()
-            .timeout_connect(timeout.min(Duration::from_secs(15)))
-            .timeout_read(timeout)
-            .timeout_write(timeout)
-            .build()
-    };
+        builder = builder
+            .timeout_connect(Some(timeout.min(Duration::from_secs(15))))
+            .timeout_per_read(Some(timeout))
+            .timeout_per_write(Some(timeout));
+    }
+    let agent = ureq::Agent::new_with_config(builder.build());
     map.lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .insert(timeout_ms, agent.clone());
@@ -135,43 +134,47 @@ fn stream_once(
     let agent = http_agent(provider.timeout_ms);
     let mut request = agent
         .post(&chat_url(&provider.base_url))
-        .set("content-type", "application/json");
+        .header("content-type", "application/json");
     for (key, value) in &provider.headers {
         if !key.eq_ignore_ascii_case("content-type") && !key.eq_ignore_ascii_case("authorization") {
-            request = request.set(key, value);
+            request = request.header(key.as_str(), value.as_str());
         }
     }
     if !provider.api_key.trim().is_empty() {
-        request = request.set(
-            "authorization",
-            &format!("Bearer {}", provider.api_key.trim()),
-        );
+        let bearer = format!("Bearer {}", provider.api_key.trim());
+        request = request.header("authorization", bearer.as_str());
     }
-    let response = match request.send_string(&body.to_string()) {
+    let payload = body.to_string();
+    let response = match request.send(payload.as_str()) {
         Ok(response) => response,
-        Err(ureq::Error::Status(code, response)) => {
-            let text = response.into_string().unwrap_or_default();
-            let detail = text.trim();
-            if detail.is_empty() {
-                return Err(format!("provider HTTP {code}"));
-            }
-            return Err(format!("provider HTTP {code}: {detail}"));
-        }
         Err(error) => return Err(format!("provider request failed: {error}")),
     };
     if should_cancel() {
         return Err(CANCELLED.to_owned());
     }
+    let status = response.status().as_u16();
+    if status >= 400 {
+        let mut body = response.into_body();
+        let text = body.read_to_string().unwrap_or_default();
+        let detail = text.trim();
+        if detail.is_empty() {
+            return Err(format!("provider HTTP {status}"));
+        }
+        return Err(format!("provider HTTP {status}: {detail}"));
+    }
     let content_type = response
-        .header("content-type")
+        .headers()
+        .get("content-type")
+        .and_then(|value| value.to_str().ok())
         .unwrap_or_default()
         .to_ascii_lowercase();
     let result = if content_type.contains("text/event-stream") {
-        let reader = response.into_reader();
+        let reader = response.into_body().into_reader();
         parse_sse_stream_cancellable(BufReader::new(reader), on_text, should_cancel)?
     } else {
-        let text = response
-            .into_string()
+        let mut body = response.into_body();
+        let text = body
+            .read_to_string()
             .map_err(|error| format!("read provider response: {error}"))?;
         if should_cancel() {
             return Err(CANCELLED.to_owned());

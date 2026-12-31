@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.35 — 2026-12-31
+
+### Security
+- Add pinned `cargo-machete` v0.10.1 unused-dependency check via checksum-verified `scripts/install-cargo-machete.sh` in CI and Security `deny` jobs (`cargo machete --skip-target-dir`); workflow policy tests enforce the installer pin/hash and job commands.
+
 ## 0.3.34 — 2026-12-31
 
 ### Security

@@ -92,6 +92,10 @@ jobs:
           checksum: true
           fallback: none
       - run: cargo deny --locked check all
+      - name: Install pinned cargo-machete
+        run: bash scripts/install-cargo-machete.sh
+      - name: Check unused dependencies
+        run: cargo machete --skip-target-dir
 
   signing:
     timeout-minutes: 20

@@ -720,6 +720,8 @@ for (const required of [
   'cargo build --release --locked',
   'cargo llvm-cov --locked --summary-only --fail-under-lines 50',
   'cargo deny --locked check all',
+  'bash scripts/install-cargo-machete.sh',
+  'run: cargo machete --skip-target-dir',
   'tool: shellcheck',
   'bash scripts/install-actionlint.sh',
   'run: actionlint',
@@ -791,6 +793,21 @@ for (const file of ['ci.yml', 'security.yml']) {
   }
 }
 
+const cargoMacheteScriptPath = path.join(repo, 'scripts', 'install-cargo-machete.sh');
+if (!fs.existsSync(cargoMacheteScriptPath)) {
+  throw new Error('scripts/install-cargo-machete.sh is missing');
+}
+const cargoMacheteScript = fs.readFileSync(cargoMacheteScriptPath, 'utf8');
+if (
+  !cargoMacheteScript.includes('0.10.1') ||
+  !cargoMacheteScript.includes('785d381985140ffa172246d82089adeb7f2eb9c774d961c48f77a4494023afb5') ||
+  !cargoMacheteScript.includes('sha256sum -c -') ||
+  !cargoMacheteScript.includes('GITHUB_PATH')
+) {
+  throw new Error(
+    'cargo-machete installer must pin version 0.10.1 and verify its SHA-256 checksum',
+  );
+}
 const pssaInstallerPath = path.join(repo, 'scripts', 'install-psscriptanalyzer.ps1');
 const pssaLintPath = path.join(repo, 'scripts', 'lint-powershell.ps1');
 for (const scriptPath of [pssaInstallerPath, pssaLintPath]) {
@@ -885,12 +902,30 @@ if (!/^\s+workflow_dispatch:\s*$/m.test(security)) {
 for (const required of [
   'cargo audit',
   'cargo deny --locked check all',
+  'bash scripts/install-cargo-machete.sh',
+  'run: cargo machete --skip-target-dir',
   'node tests/workflow-pins.js',
   'bash scripts/install-gitleaks.sh',
   'gitleaks git --redact --no-banner --exit-code 1 .',
 ]) {
   if (!security.includes(required)) {
     throw new Error(`security workflow is missing command: ${required}`);
+  }
+}
+for (const [file, workflow] of [
+  ['ci.yml', ciWorkflow],
+  ['security.yml', security],
+]) {
+  const denyJob = readJobs(workflow).get('deny');
+  if (!denyJob) throw new Error(`${file}: deny job is missing`);
+  const denyText = denyJob.join('\n');
+  for (const required of [
+    'bash scripts/install-cargo-machete.sh',
+    'run: cargo machete --skip-target-dir',
+  ]) {
+    if (!denyText.includes(required)) {
+      throw new Error(`${file}: deny job is missing cargo-machete content: ${required}`);
+    }
   }
 }
 

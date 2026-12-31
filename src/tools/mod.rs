@@ -8,7 +8,7 @@ pub(crate) use env::child_env;
 pub use env::child_env_for;
 pub(crate) use process::kill_tree;
 pub use process::{ProcessOutput, run_process};
-pub use worker::run_tool;
+pub use worker::{run_tool, run_tool_with_progress};
 
 #[cfg(test)]
 mod tests {

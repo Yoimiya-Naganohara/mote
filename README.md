@@ -108,7 +108,7 @@ tiny-agent job '{"operation":"start","command":"echo hi"}'
 {"type":"hello","id":1,"protocol":1,"version":"0.1.0","capabilities":["send","hello","list_sessions","list_tools","inspect","mount","unmount","reload"]}
 ```
 
-For `send`, events are `text_delta`, `tool_call`, `tool_result`, then `done` or `error`, each carrying the request `id` and `session`. Management requests reply with `tools`, `sessions`, `context`, `reloaded` or `error`. Protocol version is currently `1`.
+For `send`, events are `text_delta`, `tool_call`, `tool_progress`, `tool_result`, then `done` or `error`, each carrying the request `id` and `session`. Management requests reply with `tools`, `sessions`, `context`, `reloaded` or `error`. Protocol version is currently `1`.
 
 ## Dynamic mounting
 
@@ -141,7 +141,7 @@ Contract:
 - stdout: result text (UTF-8)
 - exit code `0` = success; nonzero stderr/stdout becomes a tool error
 - optional `env`, `inherit_env`, `cwd`, `dangerous`
-- optional `persistent: true`: keep one long-lived worker process and exchange NDJSON lines — request `{"arguments": {...}}`, response `{"result": "..."}` or `{"error": "..."}`; the worker exits on stdin EOF. Calls reuse the same process (serialized per worker), normal tool errors are not retried, transport failures reconnect once, and `timeout_ms: 0` waits without a timeout. The pooled workers are capped at 64 with LRU idle eviction and are reaped after `TINY_AGENT_WORKER_IDLE_MS` (default 5 minutes; `0` disables reaping). Example: `echo-worker.tool.json` + `echo-worker.js`.
+- optional `persistent: true`: keep one long-lived worker process and exchange NDJSON lines — request `{"arguments": {...}}`, response `{"result": "..."}` or `{"error": "..."}`, and optional `{"progress": "..."}` lines emitted before the final response; the worker exits on stdin EOF. Calls reuse the same process (serialized per worker), normal tool errors are not retried, transport failures reconnect once, and `timeout_ms: 0` waits without a timeout. The pooled workers are capped at 64 with LRU idle eviction and are reaped after `TINY_AGENT_WORKER_IDLE_MS` (default 5 minutes; `0` disables reaping). Progress lines surface as `AgentEvent::ToolProgress` / serve `tool_progress` events. Example: `echo-worker.tool.json` + `echo-worker.js`.
 - secret-looking environment variables are stripped unless listed in `inherit_env`
 - tool names `job`, `tool_find` and the `mcp__` prefix are reserved
 - `timeout_ms` defaults to config `tool_timeout_ms` (30 s)

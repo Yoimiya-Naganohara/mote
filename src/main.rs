@@ -39,6 +39,11 @@ impl EventSink for PrintSink {
                     eprintln!("[tool] {name} {}", compact(&arguments, 160));
                 }
             }
+            AgentEvent::ToolProgress { name, text } => {
+                if self.show_tools {
+                    eprintln!("[progress] {name} {}", compact(&Value::String(text), 160));
+                }
+            }
             AgentEvent::ToolResult { name, text } => {
                 if self.show_tools {
                     eprintln!("[result] {name} {}", compact(&Value::String(text), 160));
@@ -157,6 +162,14 @@ impl EventSink for ServeSink {
                 "id": self.id,
                 "name": name,
                 "arguments": arguments,
+            }),
+            AgentEvent::ToolProgress { name, text } => json!({
+                "type": "event",
+                "event": "tool_progress",
+                "session": self.session,
+                "id": self.id,
+                "name": name,
+                "text": text,
             }),
             AgentEvent::ToolResult { name, text } => json!({
                 "type": "event",

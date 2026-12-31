@@ -14,12 +14,13 @@ use crate::manifest::{ToolManifest, ToolSet};
 use crate::mcp::{McpPool, McpTool};
 use crate::provider::{ProcessProvider, Provider, stream_chat};
 use crate::store::{SessionStore, StoredMessage, ToolCall as StoredToolCall};
-use crate::tools::run_tool;
+use crate::tools::run_tool_with_progress;
 
 #[derive(Clone, Debug)]
 pub enum AgentEvent {
     TextDelta(String),
     ToolCall { name: String, arguments: Value },
+    ToolProgress { name: String, text: String },
     ToolResult { name: String, text: String },
 }
 
@@ -588,7 +589,12 @@ impl Agent {
                         call.name
                     )
                 } else {
-                    self.execute_tool(session, &call.name, arguments, config)
+                    self.execute_tool(session, &call.name, arguments, config, &mut |text| {
+                        sink.event(AgentEvent::ToolProgress {
+                            name: call.name.clone(),
+                            text: text.to_owned(),
+                        });
+                    })
                 };
                 raw_results[index] = Some(raw);
             }
@@ -607,19 +613,53 @@ impl Agent {
                     runnable.push((index, call.name.as_str(), arguments));
                 }
             }
+            enum BatchMessage {
+                Progress { name: String, text: String },
+                Done { index: usize, raw: String },
+            }
+            let (tx, rx) = std::sync::mpsc::channel::<BatchMessage>();
             std::thread::scope(|scope| {
                 let mut handles = Vec::with_capacity(runnable.len());
                 for (index, name, arguments) in runnable {
-                    let handle =
-                        scope.spawn(move || self.execute_tool(session, name, arguments, config));
+                    let tx = tx.clone();
+                    let handle = scope.spawn(move || {
+                        let mut progress = |text: &str| {
+                            let _ = tx.send(BatchMessage::Progress {
+                                name: name.to_owned(),
+                                text: text.to_owned(),
+                            });
+                        };
+                        let raw =
+                            self.execute_tool(session, name, arguments, config, &mut progress);
+                        let _ = tx.send(BatchMessage::Done { index, raw });
+                    });
                     handles.push((index, name, handle));
                 }
+                drop(tx);
+                while let Ok(message) = rx.recv() {
+                    match message {
+                        BatchMessage::Progress { name, text } => {
+                            sink.event(AgentEvent::ToolProgress { name, text });
+                        }
+                        BatchMessage::Done { index, raw } => {
+                            raw_results[index] = Some(raw);
+                        }
+                    }
+                }
                 for (index, name, handle) in handles {
-                    let raw = match handle.join() {
-                        Ok(raw) => raw,
-                        Err(_) => format!("tool error: tool `{name}` panicked"),
-                    };
-                    raw_results[index] = Some(raw);
+                    match handle.join() {
+                        Ok(()) => {
+                            if raw_results[index].is_none() {
+                                raw_results[index] = Some(format!(
+                                    "tool error: tool `{name}` did not return a result"
+                                ));
+                            }
+                        }
+                        Err(_) => {
+                            raw_results[index] =
+                                Some(format!("tool error: tool `{name}` panicked"));
+                        }
+                    }
                 }
             });
         }
@@ -664,6 +704,7 @@ impl Agent {
         name: &str,
         arguments: &Value,
         config: &Config,
+        on_progress: &mut dyn FnMut(&str),
     ) -> String {
         if name == "job" {
             return job::handle_tool(&self.home, session, arguments).to_string();
@@ -699,7 +740,7 @@ impl Agent {
         let Some(manifest) = manifest else {
             return format!("tool error: unknown tool `{name}`");
         };
-        match run_tool(&manifest, arguments, config.tool_timeout_ms) {
+        match run_tool_with_progress(&manifest, arguments, config.tool_timeout_ms, on_progress) {
             Ok(text) => text,
             Err(error) => format!("tool error: {error}"),
         }

@@ -21,6 +21,9 @@ impl EventSink for CollectSink {
         match event {
             AgentEvent::TextDelta(text) => self.events.push((String::from("delta"), text)),
             AgentEvent::ToolCall { name, .. } => self.events.push((String::from("call"), name)),
+            AgentEvent::ToolProgress { name, text } => self
+                .events
+                .push((String::from("progress"), format!("{name}:{text}"))),
             AgentEvent::ToolResult { name, text } => {
                 self.events
                     .push((String::from("result"), format!("{name}:{text}")));
@@ -227,6 +230,108 @@ const timer = setInterval(() => {
     assert_eq!(stored[2].content.as_deref(), Some("a-ok"));
     assert_eq!(stored[3].tool_call_id.as_deref(), Some("call_b"));
     assert_eq!(stored[3].content.as_deref(), Some("b-ok"));
+    server.join().expect("mock server");
+    let _ = fs::remove_dir_all(&home);
+}
+
+#[test]
+fn agent_emits_tool_progress_from_persistent_worker() {
+    if !node_available() {
+        return;
+    }
+    let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind mock provider");
+    let port = listener.local_addr().unwrap().port();
+    let server = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().expect("accept first");
+        let _ = read_request(&mut stream);
+        respond(
+            &mut stream,
+            concat!(
+                "data: {\"choices\":[{\"delta\":{\"tool_calls\":[",
+                "{\"index\":0,\"id\":\"call_p\",\"function\":{\"name\":\"progress_worker\",\"arguments\":\"{}\"}}",
+                "]}}]}\n\n",
+                "data: [DONE]\n\n"
+            ),
+        );
+        let (mut stream, _) = listener.accept().expect("accept second");
+        let second = read_request(&mut stream);
+        let messages = second["messages"].as_array().unwrap();
+        let tool_message = messages
+            .iter()
+            .find(|message| message["role"] == "tool")
+            .expect("tool message");
+        assert_eq!(tool_message["content"], "finished");
+        respond(
+            &mut stream,
+            concat!(
+                "data: {\"choices\":[{\"delta\":{\"content\":\"done\"}}]}\n\n",
+                "data: [DONE]\n\n"
+            ),
+        );
+    });
+
+    let home = temp_dir();
+    let extensions = home.join("extensions");
+    fs::create_dir_all(&extensions).unwrap();
+    let script = home.join("progress-worker.js");
+    fs::write(
+        &script,
+        "const readline = require('node:readline');\n\
+         const rl = readline.createInterface({ input: process.stdin });\n\
+         rl.on('line', () => {\n\
+           process.stdout.write(JSON.stringify({ progress: 'step-1' }) + '\\n');\n\
+           process.stdout.write(JSON.stringify({ progress: 'step-2' }) + '\\n');\n\
+           process.stdout.write(JSON.stringify({ result: 'finished' }) + '\\n');\n\
+         });\n",
+    )
+    .unwrap();
+    let manifest = json!({
+        "name": "progress_worker",
+        "description": "progress test worker",
+        "persistent": true,
+        "command": "node",
+        "args": [script.to_string_lossy()],
+        "parameters": { "type": "object", "properties": {} }
+    });
+    fs::write(
+        extensions.join("progress_worker.tool.json"),
+        manifest.to_string(),
+    )
+    .unwrap();
+    let config = Config {
+        base_url: format!("http://127.0.0.1:{port}"),
+        model: String::from("test-model"),
+        api_key: String::from("test-key"),
+        extensions: vec![extensions.to_string_lossy().into_owned()],
+        ..Config::default()
+    };
+    let agent = Agent::new(config, home.clone()).expect("agent");
+    let mut sink = CollectSink::default();
+    let answer = agent
+        .run_turn("progress", "run worker", &mut sink)
+        .expect("run turn");
+    assert_eq!(answer, "done");
+    assert!(
+        sink.events
+            .iter()
+            .any(|(kind, value)| kind == "progress" && value == "progress_worker:step-1"),
+        "{:?}",
+        sink.events
+    );
+    assert!(
+        sink.events
+            .iter()
+            .any(|(kind, value)| kind == "progress" && value == "progress_worker:step-2"),
+        "{:?}",
+        sink.events
+    );
+    assert!(
+        sink.events
+            .iter()
+            .any(|(kind, value)| kind == "result" && value == "progress_worker:finished"),
+        "{:?}",
+        sink.events
+    );
     server.join().expect("mock server");
     let _ = fs::remove_dir_all(&home);
 }

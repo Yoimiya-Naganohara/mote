@@ -90,7 +90,12 @@ impl Worker {
         })
     }
 
-    fn call(&mut self, arguments: &Value, timeout_ms: u64) -> Result<String, WorkerCallError> {
+    fn call(
+        &mut self,
+        arguments: &Value,
+        timeout_ms: u64,
+        on_progress: &mut dyn FnMut(&str),
+    ) -> Result<String, WorkerCallError> {
         let request = json!({ "arguments": arguments });
         writeln!(self.stdin, "{request}")
             .map_err(|error| WorkerCallError::Transport(format!("write worker: {error}")))?;
@@ -98,57 +103,67 @@ impl Worker {
             .flush()
             .map_err(|error| WorkerCallError::Transport(format!("flush worker: {error}")))?;
         let deadline = (timeout_ms > 0).then(|| Instant::now() + Duration::from_millis(timeout_ms));
-        let line = match deadline {
-            Some(deadline) => {
-                let remaining = deadline.saturating_duration_since(Instant::now());
-                if remaining.is_zero() {
-                    return Err(WorkerCallError::Transport(format!(
-                        "worker timed out after {timeout_ms} ms"
-                    )));
-                }
-                match self.lines.recv_timeout(remaining) {
-                    Ok(Some(line)) => line,
-                    Ok(None) => {
-                        return Err(WorkerCallError::Transport(String::from(
-                            "worker closed stdout",
-                        )));
-                    }
-                    Err(RecvTimeoutError::Timeout) => {
+        loop {
+            let line = match deadline {
+                Some(deadline) => {
+                    let remaining = deadline.saturating_duration_since(Instant::now());
+                    if remaining.is_zero() {
                         return Err(WorkerCallError::Transport(format!(
                             "worker timed out after {timeout_ms} ms"
                         )));
                     }
-                    Err(RecvTimeoutError::Disconnected) => {
+                    match self.lines.recv_timeout(remaining) {
+                        Ok(Some(line)) => line,
+                        Ok(None) => {
+                            return Err(WorkerCallError::Transport(String::from(
+                                "worker closed stdout",
+                            )));
+                        }
+                        Err(RecvTimeoutError::Timeout) => {
+                            return Err(WorkerCallError::Transport(format!(
+                                "worker timed out after {timeout_ms} ms"
+                            )));
+                        }
+                        Err(RecvTimeoutError::Disconnected) => {
+                            return Err(WorkerCallError::Transport(String::from(
+                                "worker closed stdout",
+                            )));
+                        }
+                    }
+                }
+                None => match self.lines.recv() {
+                    Ok(Some(line)) => line,
+                    Ok(None) | Err(_) => {
                         return Err(WorkerCallError::Transport(String::from(
                             "worker closed stdout",
                         )));
                     }
-                }
+                },
+            };
+            let value: Value = serde_json::from_str(line.trim()).map_err(|error| {
+                WorkerCallError::Transport(format!("worker returned invalid JSON: {error}"))
+            })?;
+            if let Some(error) = value.get("error").and_then(Value::as_str) {
+                return Err(WorkerCallError::Tool(error.to_owned()));
             }
-            None => match self.lines.recv() {
-                Ok(Some(line)) => line,
-                Ok(None) | Err(_) => {
-                    return Err(WorkerCallError::Transport(String::from(
-                        "worker closed stdout",
-                    )));
-                }
-            },
-        };
-        let value: Value = serde_json::from_str(line.trim()).map_err(|error| {
-            WorkerCallError::Transport(format!("worker returned invalid JSON: {error}"))
-        })?;
-        if let Some(error) = value.get("error").and_then(Value::as_str) {
-            return Err(WorkerCallError::Tool(error.to_owned()));
+            if let Some(result) = value.get("result") {
+                return Ok(match result {
+                    Value::String(text) => text.clone(),
+                    other => other.to_string(),
+                });
+            }
+            if let Some(progress) = value.get("progress") {
+                let text = match progress {
+                    Value::String(text) => text.clone(),
+                    other => other.to_string(),
+                };
+                on_progress(&text);
+                continue;
+            }
+            return Err(WorkerCallError::Transport(String::from(
+                "worker response needs result, error or progress",
+            )));
         }
-        if let Some(result) = value.get("result") {
-            return Ok(match result {
-                Value::String(text) => text.clone(),
-                other => other.to_string(),
-            });
-        }
-        Err(WorkerCallError::Transport(String::from(
-            "worker response needs result or error",
-        )))
     }
 }
 
@@ -346,20 +361,25 @@ fn run_persistent_tool(
     manifest: &ToolManifest,
     arguments: &Value,
     timeout_ms: u64,
+    on_progress: &mut dyn FnMut(&str),
 ) -> Result<String, String> {
     let mut last_error = String::new();
     for attempt in 0..2 {
         let (identity, worker) = acquire_worker(manifest)?;
+        let mut emitted = false;
         let result = {
             let mut guard = worker
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            guard.call(arguments, timeout_ms)
+            guard.call(arguments, timeout_ms, &mut |text| {
+                emitted = true;
+                on_progress(text);
+            })
         };
         match result {
             Ok(text) => return Ok(text),
             Err(error @ WorkerCallError::Tool(_)) => return Err(error.message()),
-            Err(error @ WorkerCallError::Transport(_)) if attempt == 0 => {
+            Err(error @ WorkerCallError::Transport(_)) if attempt == 0 && !emitted => {
                 evict_worker(&identity, &worker);
                 last_error = error.message();
             }
@@ -369,13 +389,14 @@ fn run_persistent_tool(
     Err(last_error)
 }
 
-pub fn run_tool(
+pub fn run_tool_with_progress(
     manifest: &ToolManifest,
     arguments: &serde_json::Value,
     timeout_ms: u64,
+    on_progress: &mut dyn FnMut(&str),
 ) -> Result<String, String> {
     if manifest.persistent {
-        return run_persistent_tool(manifest, arguments, timeout_ms)
+        return run_persistent_tool(manifest, arguments, timeout_ms, on_progress)
             .map_err(|error| format!("tool `{}`: {error}", manifest.name));
     }
     let output = run_process(
@@ -400,6 +421,14 @@ pub fn run_tool(
         ));
     }
     Ok(output.stdout.trim_end().to_owned())
+}
+
+pub fn run_tool(
+    manifest: &ToolManifest,
+    arguments: &serde_json::Value,
+    timeout_ms: u64,
+) -> Result<String, String> {
+    run_tool_with_progress(manifest, arguments, timeout_ms, &mut |_| {})
 }
 
 #[cfg(test)]

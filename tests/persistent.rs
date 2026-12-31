@@ -5,7 +5,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::json;
 use tiny_agent::manifest::parse_manifest;
-use tiny_agent::tools::run_tool;
+use tiny_agent::tools::{run_tool, run_tool_with_progress};
 
 fn node_available() -> bool {
     Command::new("node")
@@ -119,6 +119,36 @@ fn persistent_tool_reloads_changed_script() {
     assert!(second.starts_with("version-two-longer:pid="), "{second}");
     let (_, second_pid) = parse_worker_result(&second);
     assert_ne!(first_pid, second_pid);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn persistent_tool_streams_progress_lines_before_result() {
+    if !node_available() {
+        return;
+    }
+    let dir = temp_dir("progress");
+    let script = dir.join("worker.js");
+    let manifest_path = dir.join("worker.tool.json");
+    fs::write(
+        &script,
+        "const readline = require('node:readline');\n\
+         const rl = readline.createInterface({ input: process.stdin });\n\
+         rl.on('line', () => {\n\
+           process.stdout.write(JSON.stringify({ progress: 'step-1' }) + '\\n');\n\
+           process.stdout.write(JSON.stringify({ progress: 'step-2' }) + '\\n');\n\
+           process.stdout.write(JSON.stringify({ result: 'finished' }) + '\\n');\n\
+         });\n",
+    )
+    .expect("write worker script");
+    let manifest = manifest_for("progress_worker", &script, &manifest_path, &[]);
+    let mut progress = Vec::new();
+    let result = run_tool_with_progress(&manifest, &json!({}), 5000, &mut |text| {
+        progress.push(text.to_owned());
+    })
+    .expect("progress worker");
+    assert_eq!(result, "finished");
+    assert_eq!(progress, vec!["step-1", "step-2"]);
     let _ = fs::remove_dir_all(&dir);
 }
 

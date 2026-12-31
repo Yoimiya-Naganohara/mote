@@ -1,6 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.3.15 — 2026-12-31
+
+### Added
+- Reproducible-build verification via `scripts/verify-reproducible.js`: default mode performs two clean rebuilds in the same isolated target path, and `--target TARGET` compares the existing build with a clean same-path rebuild. Windows links use `/Brepro` via `.cargo/config.toml`; CI Ubuntu and all Release package jobs run the reproducibility check before artifacts are attested/uploaded.
 
 ### Security
 - Add a CodeQL static-analysis workflow for JavaScript/TypeScript with pinned `github/codeql-action` v4 SHAs, explicit job permissions/timeout, weekly schedule and `workflow_dispatch`, plus workflow policy coverage.

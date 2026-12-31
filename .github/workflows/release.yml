@@ -54,6 +54,8 @@ jobs:
           MOTE_WINDOWS_PFX_PASSWORD: ${{ secrets.MOTE_WINDOWS_PFX_PASSWORD }}
           MOTE_WINDOWS_TIMESTAMP_URL: ${{ vars.MOTE_WINDOWS_TIMESTAMP_URL }}
         run: ./scripts/package.ps1
+      - name: Verify reproducible build
+        run: node scripts/verify-reproducible.js --target "${{ matrix.target }}"
       - name: Attest build provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4
         with:

@@ -147,10 +147,20 @@ for (const required of [
   'Attest SBOM',
   'SHA256SUMS',
   'node scripts/verify-release.js',
+  'node scripts/verify-reproducible.js',
 ]) {
   if (!release.includes(required)) {
     throw new Error(`release workflow is missing required step content: ${required}`);
   }
+}
+
+const cargoConfigPath = path.join(repo, '.cargo', 'config.toml');
+if (!fs.existsSync(cargoConfigPath)) {
+  throw new Error('.cargo/config.toml is missing');
+}
+const cargoConfig = fs.readFileSync(cargoConfigPath, 'utf8');
+if (!cargoConfig.includes('/Brepro')) {
+  throw new Error('.cargo/config.toml must enable /Brepro for reproducible Windows links');
 }
 
 const ciPath = path.join(workflowDir, 'ci.yml');
@@ -162,6 +172,7 @@ for (const required of [
   'tests/signing-windows.ps1',
   'tests/signing-macos.sh',
   'node scripts/preflight.js --skip-build',
+  'node scripts/verify-reproducible.js',
 ]) {
   if (!ciWorkflow.includes(required)) {
     throw new Error(`ci workflow is missing signing fixture test: ${required}`);

@@ -18,12 +18,14 @@ function usage() {
       '  --version TAG       Release tag (default: latest GitHub release)',
       '  --dir DIR           Install directory (default: <home>/bin)',
       '  --force             Overwrite an existing installed binary',
+      '  --verify-attestation Verify the archive with `gh attestation verify` before installing',
       '  --repo OWNER/REPO   GitHub repository (default: Yoimiya-Naganohara/mote)',
       '  --api-base URL      GitHub API base (default: https://api.github.com)',
       '  --download-base URL GitHub download base (default: https://github.com)',
       '  --help              Show this help',
       '',
-      'Env: MOTE_VERSION, MOTE_INSTALL_DIR, MOTE_REPO, MOTE_API_BASE, MOTE_DOWNLOAD_BASE',
+      'Env: MOTE_VERSION, MOTE_INSTALL_DIR, MOTE_REPO, MOTE_API_BASE, MOTE_DOWNLOAD_BASE,',
+      '     MOTE_VERIFY_ATTESTATION (1/true), MOTE_GH_BIN (override gh executable)',
     ].join('\n'),
   );
   process.exit(2);
@@ -34,6 +36,7 @@ function parseArgs(argv) {
     version: process.env.MOTE_VERSION || null,
     dir: process.env.MOTE_INSTALL_DIR || null,
     force: false,
+    verifyAttestation: /^(1|true|yes)$/i.test((process.env.MOTE_VERIFY_ATTESTATION || '').trim()),
     repo: process.env.MOTE_REPO || 'Yoimiya-Naganohara/mote',
     apiBase: process.env.MOTE_API_BASE || 'https://api.github.com',
     downloadBase: process.env.MOTE_DOWNLOAD_BASE || 'https://github.com',
@@ -41,6 +44,7 @@ function parseArgs(argv) {
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
     if (arg === '--force') options.force = true;
+    else if (arg === '--verify-attestation') options.verifyAttestation = true;
     else if (arg === '--help' || arg === '-h') usage();
     else if (arg === '--version' || arg === '--dir' || arg === '--repo' || arg === '--api-base' || arg === '--download-base') {
       index += 1;
@@ -152,6 +156,32 @@ function verifyChecksum(data, checksumText, assetName) {
   }
 }
 
+function verifyAttestation(archivePath, repo, assetName) {
+  const cleanRepo = repo.replace(/^\/+|\/+$/g, '');
+  const ghBin = process.env.MOTE_GH_BIN || 'gh';
+  const isScript = /\.(?:c?js|mjs)$/i.test(ghBin);
+  const command = isScript ? process.execPath : ghBin;
+  const args = isScript ? [ghBin] : [];
+  args.push(
+    'attestation',
+    'verify',
+    archivePath,
+    '--repo',
+    cleanRepo,
+    '--signer-workflow',
+    `${cleanRepo}/.github/workflows/release.yml`,
+  );
+  const result = spawnSync(command, args, { stdio: 'inherit' });
+  if (result.error) {
+    throw new Error(
+      `attestation verification failed for ${assetName}: ${result.error.message} (requires gh CLI)`,
+    );
+  }
+  if (result.status !== 0) {
+    throw new Error(`attestation verification failed for ${assetName}`);
+  }
+}
+
 function extractArchive(archivePath, extension, destination) {
   const args =
     process.platform === 'win32'
@@ -232,6 +262,9 @@ async function main() {
     const extractDir = path.join(tempDir, 'extract');
     fs.mkdirSync(extractDir);
     fs.writeFileSync(archivePath, archive);
+    if (options.verifyAttestation) {
+      verifyAttestation(archivePath, options.repo, assetName);
+    }
     extractArchive(archivePath, target.extension, extractDir);
     const binary = findBinary(extractDir, target.binary);
     if (!binary) throw new Error(`archive did not contain ${target.binary}`);

@@ -119,7 +119,7 @@ mote job '{"operation":"start","command":"echo hi"}'
 
 `hello` (or `ping`) returns protocol metadata:
 ```json
-{"type":"hello","id":1,"protocol":1,"version":"0.3.1","capabilities":["send","hello","cancel","list_sessions","list_tools","inspect","rename","delete","export","mount","unmount","reload"]}
+{"type":"hello","id":1,"protocol":1,"version":"0.3.2","capabilities":["send","hello","cancel","list_sessions","list_tools","inspect","rename","delete","export","mount","unmount","reload"]}
 ```
 
 For `send`, events are `text_delta`, `tool_call`, `tool_progress`, `tool_result`, then `done` or `error`, each carrying the request `id` and `session`. `cancel` matches an in-flight or queued send by `target` (the send request's `id`) and/or `session`; it replies with `{"type":"cancelled","id":...,"count":N}` and the aborted send ends with an `error` whose `message` is `"cancelled"` and `cancelled: true`. Cancellation is cooperative: provider streams check between chunks, process/persistent/MCP tools terminate, and a transcript interrupted mid-tool still records cancelled tool results so the next turn stays valid.
@@ -269,19 +269,22 @@ pwsh scripts/package.ps1       # Windows
 MOTE_TARGET=x86_64-apple-darwin bash scripts/package.sh
 ```
 
-Pushing a `v*` tag runs the Release workflow: it builds and packages Linux x64, Windows x64 and macOS arm64/x64, attests build provenance for each archive/checksum, verifies every SHA-256 checksum, and publishes the archives as GitHub Release assets. Verify a downloaded asset's provenance with:
+Pushing a `v*` tag runs the Release workflow: it builds and packages Linux x64, Windows x64 and macOS arm64/x64, attests build provenance for each archive/checksum, verifies every SHA-256 checksum, writes and attests a combined `SHA256SUMS` asset, and publishes the archives as GitHub Release assets. Verify downloaded assets with `sha256sum -c SHA256SUMS` and/or:
 
 ```sh
-gh attestation verify mote-v0.3.1-x86_64-unknown-linux-gnu.tar.gz -R Yoimiya-Naganohara/mote
+gh attestation verify mote-v0.3.2-x86_64-unknown-linux-gnu.tar.gz -R Yoimiya-Naganohara/mote
 ```
 
 Install a published release binary into `<home>/bin` (`~/.mote/bin`), verifying the release SHA-256 automatically:
 
 ```sh
-node scripts/install.js                       # latest GitHub release
-node scripts/install.js --version v0.3.1      # specific tag
-node scripts/install.js --dir ./bin --force   # custom directory / overwrite
+node scripts/install.js                                       # latest GitHub release
+node scripts/install.js --version v0.3.2                      # specific tag
+node scripts/install.js --version v0.3.2 --verify-attestation # also require gh attestation verify
+node scripts/install.js --dir ./bin --force                   # custom directory / overwrite
 ```
+
+`--verify-attestation` (or `MOTE_VERIFY_ATTESTATION=1`) requires the GitHub `gh` CLI and verifies the downloaded archive against the repository and `.github/workflows/release.yml` signer workflow before extraction; `MOTE_GH_BIN` can override the `gh` executable path.
 
 Supported targets: Windows x64 (`.zip`), Linux x64 (`.tar.gz`), macOS arm64/x64 (`.tar.gz`). `--repo`, `--api-base` and `--download-base` (or env `MOTE_REPO`, `MOTE_API_BASE`, `MOTE_DOWNLOAD_BASE`) override GitHub endpoints.
 

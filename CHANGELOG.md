@@ -1,7 +1,13 @@
 # Changelog
 
-## Unreleased
+## 0.3.2 — 2026-12-31
+
+### Added
 - MCP pool lazily reaps idle server sessions on the next MCP operation (`MOTE_MCP_IDLE_MS`, default `300000`; `0` disables), never evicting sessions with in-flight calls.
+
+### Security
+- Release publish job emits a combined `SHA256SUMS` asset covering all platform archives and attests it alongside per-archive attestations.
+- Release installer `--verify-attestation` / `MOTE_VERIFY_ATTESTATION=1` verifies downloaded archives with `gh attestation verify` (repo + release workflow signer) before extraction.
 
 ## 0.3.1 — 2026-12-31
 

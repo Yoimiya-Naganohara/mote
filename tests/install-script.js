@@ -30,6 +30,12 @@ function assert(condition, message) {
   if (!condition) throw new Error(message);
 }
 
+function assertJson(actual, expected, message) {
+  const a = JSON.stringify(actual);
+  const e = JSON.stringify(expected);
+  if (a !== e) throw new Error(`${message}: ${a} != ${e}`);
+}
+
 function buildArchive(target, assetName, binaryName) {
   const stage = path.join(home, 'stage');
   const folderName = `mote-v9.9.9-${target.target}`;
@@ -122,7 +128,27 @@ async function main() {
     server.listen(0, '127.0.0.1', resolve);
   });
   base = `http://127.0.0.1:${server.address().port}`;
-  const baseEnv = { ...process.env, MOTE_HOME: home };
+  const fakeGh = path.join(home, 'fake-gh.js');
+  fs.writeFileSync(
+    fakeGh,
+    [
+      "const fs = require('node:fs');",
+      'if (process.env.FAKE_GH_LOG) {',
+      "  fs.appendFileSync(process.env.FAKE_GH_LOG, JSON.stringify(process.argv.slice(2)) + '\\n');",
+      '}',
+      "if (process.env.FAKE_GH_FAIL === '1') {",
+      "  console.error('fake gh verification failed');",
+      '  process.exit(1);',
+      '}',
+      '',
+    ].join('\n'),
+  );
+  const baseEnv = {
+    ...process.env,
+    MOTE_HOME: home,
+    MOTE_VERIFY_ATTESTATION: '',
+    MOTE_GH_BIN: '',
+  };
   try {
     const installDir = path.join(home, 'bin1');
     const latest = await runInstaller(
@@ -164,6 +190,78 @@ async function main() {
       baseEnv,
     );
     assert(explicit.code === 0, `explicit --force install failed: ${explicit.stderr}`);
+
+    const ghLog = path.join(home, 'gh.log');
+    const attestedDir = path.join(home, 'bin3');
+    const attested = await runInstaller(
+      [
+        '--version',
+        'v9.9.9',
+        '--repo',
+        'test/repo',
+        '--download-base',
+        base,
+        '--dir',
+        attestedDir,
+        '--verify-attestation',
+      ],
+      { ...baseEnv, MOTE_GH_BIN: fakeGh, FAKE_GH_LOG: ghLog },
+    );
+    assert(attested.code === 0, `attestation install failed: ${attested.stderr}`);
+    const ghCalls = fs
+      .readFileSync(ghLog, 'utf8')
+      .trim()
+      .split(/\r?\n/)
+      .map((line) => JSON.parse(line));
+    assert(ghCalls.length === 1, `expected one gh call, got ${ghCalls.length}`);
+    const ghArgs = ghCalls[0];
+    assert(
+      ghArgs[0] === 'attestation' && ghArgs[1] === 'verify' && ghArgs[2].endsWith(assetName),
+      `unexpected gh verify args: ${JSON.stringify(ghArgs)}`,
+    );
+    assertJson(
+      ghArgs.slice(3),
+      [
+        '--repo',
+        'test/repo',
+        '--signer-workflow',
+        'test/repo/.github/workflows/release.yml',
+      ],
+      'gh attestation flags',
+    );
+    assert(
+      fs.existsSync(path.join(attestedDir, target.binary)),
+      'attested install missing binary',
+    );
+
+    const failedAttestDir = path.join(home, 'bin4');
+    const failedAttest = await runInstaller(
+      [
+        '--version',
+        'v9.9.9',
+        '--repo',
+        'test/repo',
+        '--download-base',
+        base,
+        '--dir',
+        failedAttestDir,
+      ],
+      {
+        ...baseEnv,
+        MOTE_VERIFY_ATTESTATION: '1',
+        MOTE_GH_BIN: fakeGh,
+        FAKE_GH_FAIL: '1',
+      },
+    );
+    assert(failedAttest.code !== 0, 'failed attestation should abort install');
+    assert(
+      failedAttest.stderr.includes('attestation verification failed'),
+      `bad attestation error: ${failedAttest.stderr}`,
+    );
+    assert(
+      !fs.existsSync(path.join(failedAttestDir, target.binary)),
+      'failed attestation left a binary',
+    );
 
     corruptChecksum = true;
     const badDir = path.join(home, 'bin2');

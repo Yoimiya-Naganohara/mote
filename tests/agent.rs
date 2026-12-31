@@ -444,31 +444,27 @@ fn agent_cancel_during_tool_records_cancelled_tool_result() {
     });
 
     let home = temp_dir();
+    if !node_available() {
+        let _ = fs::remove_dir_all(&home);
+        return;
+    }
     let extensions = home.join("extensions");
     fs::create_dir_all(&extensions).unwrap();
+    let slow_script = home.join("slow_tool.js");
+    fs::write(
+        &slow_script,
+        "require('node:fs').writeFileSync(process.argv[2], 'started'); setTimeout(() => {}, 20000);",
+    )
+    .unwrap();
     let marker = home.join("slow-tool-started");
     let marker_arg = marker.to_string_lossy().into_owned();
-    let manifest = if cfg!(windows) {
-        json!({
-            "name": "slow_tool",
-            "description": "slow cancellation test",
-            "command": "powershell.exe",
-            "args": [
-                "-NoProfile",
-                "-Command",
-                format!("Set-Content -LiteralPath '{marker_arg}' -Value started; Start-Sleep -Seconds 20")
-            ],
-            "parameters": { "type": "object", "properties": {} }
-        })
-    } else {
-        json!({
-            "name": "slow_tool",
-            "description": "slow cancellation test",
-            "command": "sh",
-            "args": ["-c", format!("touch '{marker_arg}'; sleep 20")],
-            "parameters": { "type": "object", "properties": {} }
-        })
-    };
+    let manifest = json!({
+        "name": "slow_tool",
+        "description": "slow cancellation test",
+        "command": "node",
+        "args": [slow_script.to_string_lossy(), marker_arg],
+        "parameters": { "type": "object", "properties": {} }
+    });
     fs::write(extensions.join("slow_tool.tool.json"), manifest.to_string()).unwrap();
     let config = Config {
         base_url: format!("http://127.0.0.1:{port}"),

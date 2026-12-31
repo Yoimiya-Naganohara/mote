@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.9 — 2026-12-31
+
+### Security
+- Release publish job generates a CycloneDX 1.5 JSON SBOM (`mote-v<version>-sbom.cdx.json`) from `cargo metadata`, includes it in `SHA256SUMS`, attests its build provenance, and publishes it as a GitHub Release asset. Policy tests verify the generator and workflow steps.
+
 ## 0.3.8 — 2026-12-31
 
 ### Security

@@ -136,6 +136,23 @@ for (const ecosystem of ['cargo', 'github-actions']) {
   }
 }
 
+const releasePath = path.join(workflowDir, 'release.yml');
+if (!fs.existsSync(releasePath)) {
+  throw new Error('.github/workflows/release.yml is missing');
+}
+const release = fs.readFileSync(releasePath, 'utf8').replace(/\r\n/g, '\n');
+for (const required of [
+  'node scripts/generate-sbom.js',
+  'release-artifacts/*.cdx.json',
+  'Attest SBOM',
+  'SHA256SUMS',
+  'scripts/smoke-release.sh',
+]) {
+  if (!release.includes(required)) {
+    throw new Error(`release workflow is missing required step content: ${required}`);
+  }
+}
+
 const securityPath = path.join(workflowDir, 'security.yml');
 if (!fs.existsSync(securityPath)) {
   throw new Error('.github/workflows/security.yml is missing');

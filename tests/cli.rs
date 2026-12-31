@@ -696,6 +696,21 @@ fn extension_installer_works() {
 }
 
 #[test]
+fn sbom_is_generated_from_cargo_metadata() {
+    if !node_available() {
+        return;
+    }
+    let script = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("sbom.js");
+    let status = Command::new("node")
+        .arg(&script)
+        .status()
+        .expect("run SBOM test");
+    assert!(status.success(), "SBOM test failed: {status:?}");
+}
+
+#[test]
 fn protocol_types_are_generated_from_schema() {
     if !node_available() {
         return;

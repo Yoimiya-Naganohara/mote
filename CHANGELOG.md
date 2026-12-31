@@ -3,7 +3,7 @@
 ## 0.3.16 — 2026-12-31
 
 ### Security
-- Add a pinned CI `lint` job installing `actionlint` and `shellcheck` via `taiki-e/install-action`: actionlint validates all GitHub workflows and shellcheck validates `scripts/*.sh` and `tests/*.sh`; workflow policy tests enforce the job and commands.
+- Add a pinned CI `lint` job installing `shellcheck` via `taiki-e/install-action` and `actionlint` v1.7.12 via checksum-verified `scripts/install-actionlint.sh`: actionlint validates all GitHub workflows and shellcheck validates `scripts/*.sh` and `tests/*.sh`; workflow policy tests enforce the job, installer pin and commands.
 
 ## 0.3.15 — 2026-12-31
 

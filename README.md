@@ -270,7 +270,7 @@ node scripts/verify-reproducible.js --target <rust-target>   # compare existing 
 
 CI Ubuntu and every Release package job run `verify-reproducible.js --target <target>` before attestation/upload.
 
-CI `lint` job runs `actionlint` on all workflows and `shellcheck scripts/*.sh tests/*.sh`; both tools are installed through pinned `taiki-e/install-action`.
+CI `lint` job runs `actionlint` on all workflows and `shellcheck scripts/*.sh tests/*.sh`; `shellcheck` is installed through pinned `taiki-e/install-action`, while `actionlint` v1.7.12 is installed by checksum-verified `scripts/install-actionlint.sh`.
 
 Dependency supply-chain checks (also run by CI):
 

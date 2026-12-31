@@ -173,13 +173,26 @@ for (const required of [
   'tests/signing-macos.sh',
   'node scripts/preflight.js --skip-build',
   'node scripts/verify-reproducible.js',
-  'tool: actionlint shellcheck',
+  'tool: shellcheck',
+  'bash scripts/install-actionlint.sh',
   'run: actionlint',
   'run: shellcheck scripts/*.sh tests/*.sh',
 ]) {
   if (!ciWorkflow.includes(required)) {
     throw new Error(`ci workflow is missing required lint/preflight content: ${required}`);
   }
+}
+
+const actionlintScriptPath = path.join(repo, 'scripts', 'install-actionlint.sh');
+if (!fs.existsSync(actionlintScriptPath)) {
+  throw new Error('scripts/install-actionlint.sh is missing');
+}
+const actionlintScript = fs.readFileSync(actionlintScriptPath, 'utf8');
+if (
+  !actionlintScript.includes('1.7.12') ||
+  !actionlintScript.includes('8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8')
+) {
+  throw new Error('actionlint installer must pin version 1.7.12 and its SHA-256 checksum');
 }
 
 const codeqlPath = path.join(workflowDir, 'codeql.yml');

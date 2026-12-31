@@ -82,9 +82,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: taiki-e/install-action@a5555942451dce489a7e81d0032e07bc4b507be4 # actionlint + shellcheck
+      - uses: taiki-e/install-action@a5555942451dce489a7e81d0032e07bc4b507be4 # shellcheck
         with:
-          tool: actionlint shellcheck
+          tool: shellcheck
+      - name: Install pinned actionlint
+        run: bash scripts/install-actionlint.sh
       - name: Lint GitHub workflows
         run: actionlint
       - name: Lint shell scripts

@@ -174,6 +174,12 @@ const WORKER_LIMIT: usize = 64;
 const WORKER_IDLE_DEFAULT_MS: u64 = 5 * 60 * 1000;
 const WORKER_REAP_MAX_INTERVAL: Duration = Duration::from_secs(30);
 
+fn worker_limit() -> usize {
+    crate::config::env_value("WORKER_LIMIT")
+        .and_then(|value| value.trim().parse::<usize>().ok())
+        .unwrap_or(WORKER_LIMIT)
+}
+
 fn idle_victim(map: &HashMap<String, WorkerSlot>, keep: &str) -> Option<String> {
     map.iter()
         .filter(|(key, slot)| key.as_str() != keep && Arc::strong_count(&slot.worker) == 1)
@@ -315,12 +321,15 @@ fn acquire_worker(manifest: &ToolManifest) -> Result<(String, Arc<Mutex<Worker>>
             slot.last_used = now;
             return Ok((identity, slot.worker.clone()));
         }
-        while map.len() >= WORKER_LIMIT {
-            let Some(victim) = idle_victim(&map, &identity) else {
-                break;
-            };
-            if let Some(slot) = map.remove(&victim) {
-                evicted.push(slot);
+        let limit = worker_limit();
+        if limit > 0 {
+            while map.len() >= limit {
+                let Some(victim) = idle_victim(&map, &identity) else {
+                    break;
+                };
+                if let Some(slot) = map.remove(&victim) {
+                    evicted.push(slot);
+                }
             }
         }
         let worker = Arc::new(Mutex::new(Worker::spawn(manifest)?));

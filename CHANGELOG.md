@@ -1,5 +1,8 @@
 # Changelog
 
+## Unreleased
+- Configurable long-running resource limits: `MOTE_SESSION_CACHE_LIMIT`, `MOTE_WORKER_LIMIT`, `MOTE_MCP_TIMEOUT_MS`.
+
 ## 0.2.0 — 2026-12-31
 
 ### Added

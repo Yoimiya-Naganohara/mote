@@ -59,6 +59,9 @@ Environment overrides:
 - `MOTE_REQUEST_TIMEOUT_MS`, `MOTE_MAX_RETRIES`, `MOTE_MAX_CONTEXT_MESSAGES`
 - `MOTE_LAZY_TOOLS` (`1`/`true` enables lazy tool discovery)
 - `MOTE_WORKER_IDLE_MS` (default `300000`; `0` disables idle reaping of persistent tool workers)
+- `MOTE_WORKER_LIMIT` (default `64`; `0` disables the pool size cap)
+- `MOTE_SESSION_CACHE_LIMIT` (default `128`; `0` disables the in-memory session cache)
+- `MOTE_MCP_TIMEOUT_MS` (default `30000`; fallback when an MCP server has no `timeout_ms`)
 
 Legacy `TINY_AGENT_*` environment variables and the `~/.tiny-agent` home directory are still accepted when the `MOTE_*` variable or `~/.mote` directory is absent, so existing configs and sessions keep working.
 

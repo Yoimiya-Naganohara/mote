@@ -155,8 +155,11 @@ impl McpSession {
         if should_cancel.is_some_and(|is_cancelled| is_cancelled()) {
             return Err(McpError::Cancelled);
         }
+        let default_timeout = crate::config::env_value("MCP_TIMEOUT_MS")
+            .and_then(|value| value.trim().parse::<u64>().ok())
+            .unwrap_or(DEFAULT_TIMEOUT_MS);
         let timeout =
-            Duration::from_millis(self.server.timeout_ms.unwrap_or(DEFAULT_TIMEOUT_MS).max(1));
+            Duration::from_millis(self.server.timeout_ms.unwrap_or(default_timeout).max(1));
         let deadline = Instant::now() + timeout;
         let id = self.next_id;
         self.next_id += 1;

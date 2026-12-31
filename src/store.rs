@@ -8,6 +8,7 @@ use std::time::SystemTime;
 use serde::{Deserialize, Serialize};
 
 const SESSION_CACHE_LIMIT: usize = 128;
+const SESSION_CACHE_LIMIT_ENV: &str = "SESSION_CACHE_LIMIT";
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SessionSummary {
@@ -100,13 +101,22 @@ struct CachedSession {
 
 pub struct SessionStore {
     dir: PathBuf,
+    cache_limit: usize,
     cache: Mutex<HashMap<String, CachedSession>>,
 }
 
 impl SessionStore {
     pub fn new(home: &Path) -> Self {
+        let cache_limit = crate::config::env_value(SESSION_CACHE_LIMIT_ENV)
+            .and_then(|value| value.trim().parse::<usize>().ok())
+            .unwrap_or(SESSION_CACHE_LIMIT);
+        Self::with_cache_limit(home, cache_limit)
+    }
+
+    pub fn with_cache_limit(home: &Path, cache_limit: usize) -> Self {
         Self {
             dir: home.join("sessions"),
+            cache_limit,
             cache: Mutex::new(HashMap::new()),
         }
     }
@@ -170,20 +180,23 @@ impl SessionStore {
             .cache
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if cache.len() >= SESSION_CACHE_LIMIT
-            && !cache.contains_key(session)
-            && let Some(victim) = cache.keys().next().cloned()
-        {
-            cache.remove(&victim);
+        if self.cache_limit > 0 {
+            while cache.len() >= self.cache_limit && !cache.contains_key(session) {
+                if let Some(victim) = cache.keys().next().cloned() {
+                    cache.remove(&victim);
+                } else {
+                    break;
+                }
+            }
+            cache.insert(
+                session.to_owned(),
+                CachedSession {
+                    len,
+                    modified,
+                    messages: messages.clone(),
+                },
+            );
         }
-        cache.insert(
-            session.to_owned(),
-            CachedSession {
-                len,
-                modified,
-                messages: messages.clone(),
-            },
-        );
         Ok(messages)
     }
 
@@ -463,6 +476,25 @@ mod tests {
         let messages = store.load("s0").unwrap();
         assert_eq!(messages.len(), 1);
         assert_eq!(messages[0].content.as_deref(), Some("hi"));
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn session_cache_limit_zero_disables_cache_but_loads() {
+        let home =
+            std::env::temp_dir().join(format!("mote-store-cache-disabled-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&home);
+        let store = SessionStore::with_cache_limit(&home, 0);
+        store.append("s1", &StoredMessage::user("hi")).unwrap();
+        assert_eq!(store.load("s1").unwrap().len(), 1);
+        assert_eq!(store.load("s1").unwrap().len(), 1);
+        assert!(
+            store
+                .cache
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .is_empty()
+        );
         let _ = fs::remove_dir_all(&home);
     }
 

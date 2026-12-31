@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.39 — 2027-01-01
+
+### Security
+- Move pinned `cargo-machete` and `cargo-semver-checks` checks into the Release `verify-version` pre-gate job (Rust 1.101.0, full-history checkout) so `package` depends on tag metadata, unused-dependency and API-compatibility verification before any artifact is built; workflow policy tests enforce the gate commands, checkout depth and dependency.
+
 ## 0.3.38 — 2027-01-01
 
 ### Security

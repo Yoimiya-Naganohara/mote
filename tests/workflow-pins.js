@@ -360,6 +360,7 @@ const rustToolchainByJob = {
   'ci.yml:audit': { toolchain: rustToolchainVersion, components: null },
   'ci.yml:deny': { toolchain: rustToolchainVersion, components: null },
   'ci.yml:signing': { toolchain: rustToolchainVersion, components: null },
+  'release.yml:verify-version': { toolchain: rustToolchainVersion, components: null },
   'release.yml:package': { toolchain: rustToolchainVersion, components: null },
   'release.yml:publish': { toolchain: rustToolchainVersion, components: null },
   'security.yml:audit': { toolchain: rustToolchainVersion, components: null },
@@ -700,6 +701,10 @@ for (const required of [
   'SHA256SUMS',
   'node scripts/verify-release.js',
   'node scripts/verify-reproducible.js',
+  'bash scripts/install-cargo-machete.sh',
+  'run: cargo machete --skip-target-dir',
+  'bash scripts/install-cargo-semver-checks.sh',
+  'run: bash scripts/check-semver.sh',
 ]) {
   if (!release.includes(required)) {
     throw new Error(`release workflow is missing required step content: ${required}`);
@@ -709,12 +714,17 @@ const releaseJobs = readJobs(release);
 const verifyVersionJob = releaseJobs.get('verify-version');
 if (!verifyVersionJob) throw new Error('release workflow is missing verify-version job');
 const verifyVersionText = verifyVersionJob.join('\n');
-if (
-  !verifyVersionText.includes(
-    'node scripts/verify-release-tag.js "$GITHUB_REF_NAME"',
-  )
-) {
-  throw new Error('release verify-version job must run verify-release-tag.js');
+for (const required of [
+  'fetch-depth: 0',
+  'node scripts/verify-release-tag.js "$GITHUB_REF_NAME"',
+  'bash scripts/install-cargo-machete.sh',
+  'run: cargo machete --skip-target-dir',
+  'bash scripts/install-cargo-semver-checks.sh',
+  'run: bash scripts/check-semver.sh',
+]) {
+  if (!verifyVersionText.includes(required)) {
+    throw new Error(`release verify-version job is missing required content: ${required}`);
+  }
 }
 const packageJob = releaseJobs.get('package');
 if (!packageJob) throw new Error('release workflow is missing package job');

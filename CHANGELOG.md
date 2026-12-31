@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.29 — 2026-12-31
+
+### Fixed
+- Add `.gitattributes` enforcing LF line endings for all text files with explicit rules for shell, JavaScript/TypeScript, Rust, TOML, YAML, JSON, Markdown, PowerShell and lockfiles, preventing Windows CRLF conversion of shell scripts; repository policy tests verify the attribute rules and reject tracked text files containing CR bytes.
+
 ## 0.3.28 — 2026-12-31
 
 ### Security

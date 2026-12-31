@@ -5,6 +5,7 @@
 // - every checkout step disables persisted credentials
 const fs = require('node:fs');
 const path = require('node:path');
+const { execFileSync } = require('node:child_process');
 
 const repo = path.resolve(__dirname, '..');
 const workflowDir = path.join(repo, '.github', 'workflows');
@@ -882,6 +883,62 @@ for (const [relativePath, required] of Object.entries(lockedScriptChecks)) {
     }
   }
 }
+
+const gitattributesPath = path.join(repo, '.gitattributes');
+if (!fs.existsSync(gitattributesPath)) {
+  throw new Error('.gitattributes is missing');
+}
+const gitattributes = fs.readFileSync(gitattributesPath, 'utf8').replace(/\r\n/g, '\n');
+for (const required of [
+  '* text=auto eol=lf',
+  '*.sh text eol=lf',
+  '*.js text eol=lf',
+  '*.mjs text eol=lf',
+  '*.rs text eol=lf',
+  '*.toml text eol=lf',
+  '*.yml text eol=lf',
+  '*.yaml text eol=lf',
+  '*.json text eol=lf',
+  '*.md text eol=lf',
+  '*.ps1 text eol=lf',
+  '*.ts text eol=lf',
+  '*.lock text eol=lf',
+]) {
+  if (!gitattributes.split('\n').includes(required)) {
+    throw new Error(`.gitattributes is missing required LF rule: ${required}`);
+  }
+}
+
+const lineEndingExtensions = [
+  '.sh',
+  '.js',
+  '.mjs',
+  '.rs',
+  '.toml',
+  '.yml',
+  '.yaml',
+  '.json',
+  '.md',
+  '.ps1',
+  '.ts',
+  '.lock',
+];
+const trackedFiles = execFileSync('git', ['ls-files', '-z'], {
+  cwd: repo,
+  encoding: 'utf8',
+})
+  .split('\0')
+  .filter(Boolean);
+let checkedLineEndingFiles = 0;
+for (const file of trackedFiles) {
+  if (!lineEndingExtensions.some((extension) => file.endsWith(extension))) continue;
+  const contents = fs.readFileSync(path.join(repo, file));
+  if (contents.includes(0x0d)) {
+    throw new Error(`${file} must use LF line endings`);
+  }
+  checkedLineEndingFiles += 1;
+}
+if (checkedLineEndingFiles === 0) throw new Error('no tracked text files checked for line endings');
 
 if (pinned === 0) throw new Error('no pinned actions found');
 if (jobs === 0) throw new Error('no jobs found');

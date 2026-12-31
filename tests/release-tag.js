@@ -12,6 +12,7 @@ const version = cargoToml.match(/^version\s*=\s*"([^"]+)"/m)[1];
 function run(scriptPath, args, cwd) {
   return spawnSync(process.execPath, [scriptPath, ...args], {
     cwd,
+    env: { ...process.env, GITHUB_REF_NAME: '' },
     encoding: 'utf8',
   });
 }

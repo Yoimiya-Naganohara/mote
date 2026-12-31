@@ -258,6 +258,8 @@ bash scripts/package.sh        # Unix
 pwsh scripts/package.ps1       # Windows
 ```
 
+Pushing a `v*` tag runs the Release workflow: it builds and packages on Ubuntu, Windows and macOS, verifies every SHA-256 checksum, and publishes the archives as GitHub Release assets.
+
 ## Scope / next steps
 
 This is v0.1: core loop, sessions, manifest tools (including persistent workers), MCP, hooks, artifact offload, background jobs, CLI and serve protocol. Deliberately absent: UI, built-in memory/RAG (the `examples/memory.*` extension shows the intended path), workflow graphs, permissions/sandbox, provider-specific auth beyond OpenAI-compatible bearer. Add those as separate extensions/clients rather than in the core.

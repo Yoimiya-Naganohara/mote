@@ -5,9 +5,12 @@ const os = require('node:os');
 const path = require('node:path');
 
 const file =
+  process.env.MOTE_MEMORY_FILE ||
   process.env.TINY_AGENT_MEMORY_FILE ||
   path.join(
-    process.env.TINY_AGENT_HOME || path.join(os.homedir(), '.tiny-agent'),
+    process.env.MOTE_HOME ||
+      process.env.TINY_AGENT_HOME ||
+      path.join(os.homedir(), '.mote'),
     'memory.json',
   );
 

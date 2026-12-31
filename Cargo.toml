@@ -1,5 +1,5 @@
 [package]
-name = "tiny-agent"
+name = "mote"
 version = "0.1.0"
 edition = "2024"
 description = "A small, extensible agent core: JSONL sessions, streaming OpenAI-compatible chat, manifest/process tools"

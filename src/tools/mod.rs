@@ -111,7 +111,7 @@ mod tests {
         let manifest = shell_manifest("x", &[]);
         let env = child_env(&manifest);
         let keys: HashSet<String> = env.into_iter().map(|(key, _)| key).collect();
-        let secret = format!("TINY_AGENT_TEST_{}", std::process::id());
+        let secret = format!("MOTE_TEST_{}", std::process::id());
         // SAFETY: scoped test variable; no other thread reads it.
         unsafe {
             std::env::set_var(format!("{secret}_API_KEY"), "secret");

@@ -86,6 +86,7 @@ function runShell(args) {
       ? Math.trunc(Number(args.timeout_ms))
       : 20000;
   const shell =
+    process.env.MOTE_SHELL ||
     process.env.TINY_AGENT_SHELL ||
     (process.platform === 'win32' ? 'powershell.exe' : undefined);
   const options = {

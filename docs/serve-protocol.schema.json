@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://tiny-agent.local/serve-protocol-v1.schema.json",
-  "title": "tiny-agent serve JSONL protocol v1",
-  "description": "One JSON object per line over stdin/stdout. Requests are written by the frontend; responses and events are written by tiny-agent serve. Protocol version is reported by the hello response.",
+  "$id": "https://mote.local/serve-protocol-v1.schema.json",
+  "title": "mote serve JSONL protocol v1",
+  "description": "One JSON object per line over stdin/stdout. Requests are written by the frontend; responses and events are written by mote serve. Protocol version is reported by the hello response.",
   "oneOf": [
     { "$ref": "#/$defs/hello_request" },
     { "$ref": "#/$defs/send_request" },

@@ -155,51 +155,51 @@ impl Config {
         } else {
             Config::default()
         };
-        if let Ok(value) = std::env::var("TINY_AGENT_BASE_URL")
+        if let Some(value) = env_value("BASE_URL")
             && !value.trim().is_empty()
         {
             config.base_url = value.trim().to_owned();
         }
-        if let Ok(value) = std::env::var("TINY_AGENT_MODEL")
+        if let Some(value) = env_value("MODEL")
             && !value.trim().is_empty()
         {
             config.model = value.trim().to_owned();
         }
-        if let Ok(value) = std::env::var("TINY_AGENT_API_KEY_ENV")
+        if let Some(value) = env_value("API_KEY_ENV")
             && !value.trim().is_empty()
         {
             config.api_key_env = value.trim().to_owned();
         }
-        if let Ok(value) = std::env::var("TINY_AGENT_API_KEY")
+        if let Some(value) = env_value("API_KEY")
             && !value.trim().is_empty()
         {
             config.api_key = value.trim().to_owned();
         }
-        if let Ok(value) = std::env::var("TINY_AGENT_SYSTEM") {
+        if let Some(value) = env_value("SYSTEM") {
             config.system = value;
         }
-        if let Ok(value) = std::env::var("TINY_AGENT_HEADERS")
+        if let Some(value) = env_value("HEADERS")
             && !value.trim().is_empty()
             && let Ok(map) = serde_json::from_str::<HashMap<String, String>>(value.trim())
         {
             config.headers.extend(map);
         }
-        if let Ok(value) = std::env::var("TINY_AGENT_REQUEST_TIMEOUT_MS")
+        if let Some(value) = env_value("REQUEST_TIMEOUT_MS")
             && let Ok(ms) = value.trim().parse::<u64>()
         {
             config.request_timeout_ms = ms;
         }
-        if let Ok(value) = std::env::var("TINY_AGENT_MAX_RETRIES")
+        if let Some(value) = env_value("MAX_RETRIES")
             && let Ok(retries) = value.trim().parse::<usize>()
         {
             config.max_retries = retries;
         }
-        if let Ok(value) = std::env::var("TINY_AGENT_MAX_CONTEXT_MESSAGES")
+        if let Some(value) = env_value("MAX_CONTEXT_MESSAGES")
             && let Ok(max) = value.trim().parse::<usize>()
         {
             config.max_context_messages = max;
         }
-        if let Ok(value) = std::env::var("TINY_AGENT_LAZY_TOOLS")
+        if let Some(value) = env_value("LAZY_TOOLS")
             && !value.trim().is_empty()
         {
             config.lazy_tools = matches!(
@@ -207,7 +207,7 @@ impl Config {
                 "1" | "true" | "yes" | "on"
             );
         }
-        if let Ok(value) = std::env::var("TINY_AGENT_EXTENSIONS")
+        if let Some(value) = env_value("EXTENSIONS")
             && !value.trim().is_empty()
         {
             config.extensions = value
@@ -257,8 +257,16 @@ fn clean_env_value(value: &str) -> String {
         .to_owned()
 }
 
+/// New `MOTE_*` environment variables take precedence; legacy
+/// `TINY_AGENT_*` variables remain accepted for existing setups.
+pub fn env_value(name: &str) -> Option<String> {
+    std::env::var(format!("MOTE_{name}"))
+        .ok()
+        .or_else(|| std::env::var(format!("TINY_AGENT_{name}")).ok())
+}
+
 pub fn home_dir() -> PathBuf {
-    if let Ok(dir) = std::env::var("TINY_AGENT_HOME")
+    if let Some(dir) = env_value("HOME")
         && !dir.trim().is_empty()
     {
         return PathBuf::from(dir.trim());
@@ -267,5 +275,11 @@ pub fn home_dir() -> PathBuf {
         .or_else(|_| std::env::var("USERPROFILE"))
         .map(PathBuf::from)
         .unwrap_or_else(|_| PathBuf::from("."));
-    home.join(".tiny-agent")
+    let current = home.join(".mote");
+    let legacy = home.join(".tiny-agent");
+    if !current.exists() && legacy.exists() {
+        legacy
+    } else {
+        current
+    }
 }

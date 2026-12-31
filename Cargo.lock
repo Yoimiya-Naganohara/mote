@@ -239,6 +239,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "mote"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "serde",
+ "serde_json",
+ "ureq",
+]
+
+[[package]]
 name = "once_cell"
 version = "1.21.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -429,16 +439,6 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn",
-]
-
-[[package]]
-name = "tiny-agent"
-version = "0.1.0"
-dependencies = [
- "libc",
- "serde",
- "serde_json",
- "ureq",
 ]
 
 [[package]]

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Local benchmark for tiny-agent serve + mock provider.
+// Local benchmark for mote serve + mock provider.
 // Usage: node scripts/bench.js [turns]
 // Requires a built release binary: cargo build --release.
 
@@ -14,10 +14,10 @@ const exe = path.join(
   repo,
   'target',
   'release',
-  process.platform === 'win32' ? 'tiny-agent.exe' : 'tiny-agent',
+  process.platform === 'win32' ? 'mote.exe' : 'mote',
 );
 const turns = Number(process.argv[2] || 200);
-const home = fs.mkdtempSync(path.join(os.tmpdir(), 'tiny-agent-bench-'));
+const home = fs.mkdtempSync(path.join(os.tmpdir(), 'mote-bench-'));
 
 if (!fs.existsSync(exe)) {
   console.error(`release binary not found: ${exe}\nrun: cargo build --release`);
@@ -111,7 +111,7 @@ async function main() {
 
   const serve = spawn(exe, ['serve'], {
     cwd: repo,
-    env: { ...process.env, TINY_AGENT_HOME: home },
+    env: { ...process.env, MOTE_HOME: home },
     stdio: ['pipe', 'pipe', 'inherit'],
   });
   let buffer = '';

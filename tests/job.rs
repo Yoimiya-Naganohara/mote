@@ -11,22 +11,22 @@ fn temp_dir() -> PathBuf {
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_nanos())
         .unwrap_or(0);
-    let dir = std::env::temp_dir().join(format!("tiny-agent-job-{}-{nanos}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("mote-job-{}-{nanos}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();
     dir
 }
 
 fn call(home: &Path, session: &str, args: Value) -> Value {
-    let exe = env!("CARGO_BIN_EXE_tiny-agent");
+    let exe = env!("CARGO_BIN_EXE_mote");
     let output = Command::new(exe)
         .arg("job")
         .arg(args.to_string())
-        .env("TINY_AGENT_HOME", home)
-        .env("TINY_AGENT_SESSION", session)
-        .env("TINY_AGENT_JOBS_IDLE_MS", "60000")
+        .env("MOTE_HOME", home)
+        .env("MOTE_SESSION", session)
+        .env("MOTE_JOBS_IDLE_MS", "60000")
         .stdin(Stdio::null())
         .output()
-        .expect("run tiny-agent job");
+        .expect("run mote job");
     assert!(
         output.status.success(),
         "stderr: {}",
@@ -239,7 +239,7 @@ fn idle_runner_exits_and_removes_metadata() {
     let home = temp_dir();
     let data = home.join("jobs");
     fs::create_dir_all(&data).unwrap();
-    let exe = env!("CARGO_BIN_EXE_tiny-agent");
+    let exe = env!("CARGO_BIN_EXE_mote");
     let mut child = Command::new(exe)
         .args(["job-serve", "--data-dir"])
         .arg(&data)

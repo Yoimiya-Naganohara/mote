@@ -6,10 +6,10 @@ use std::thread;
 
 use serde_json::{Value, json};
 
-use tiny_agent::agent::{Agent, AgentEvent, EventSink};
-use tiny_agent::config::Config;
-use tiny_agent::manifest::ToolSet;
-use tiny_agent::store::SessionStore;
+use mote::agent::{Agent, AgentEvent, EventSink};
+use mote::config::Config;
+use mote::manifest::ToolSet;
+use mote::store::SessionStore;
 
 const PROTOCOL_VERSION: u32 = 1;
 const SERVE_CAPABILITIES: &[&str] = &[
@@ -304,28 +304,28 @@ fn compact(value: &Value, max: usize) -> String {
 }
 
 fn usage() -> &'static str {
-    "tiny-agent — a small, extensible agent core
+    "mote — a small, extensible agent core
 
 USAGE:
-  tiny-agent run [--session ID] <prompt>   run one turn
-  tiny-agent chat [--session ID]           interactive chat (one prompt per line)
-  tiny-agent serve                         JSON-lines protocol on stdin/stdout
-  tiny-agent sessions                      list saved sessions
-  tiny-agent inspect [--session ID] [--prompt TEXT] [--json]
+  mote run [--session ID] <prompt>   run one turn
+  mote chat [--session ID]           interactive chat (one prompt per line)
+  mote serve                         JSON-lines protocol on stdin/stdout
+  mote sessions                      list saved sessions
+  mote inspect [--session ID] [--prompt TEXT] [--json]
                                            inspect the model context preview
-  tiny-agent tools                         list discovered extension tools
-  tiny-agent job '<json>'                  call the built-in job tool (debugging)
-  tiny-agent job-serve ...                 internal detached job runner
-  tiny-agent --version | --help
+  mote tools                         list discovered extension tools
+  mote job '<json>'                  call the built-in job tool (debugging)
+  mote job-serve ...                 internal detached job runner
+  mote --version | --help
 
 ENV:
-  TINY_AGENT_HOME         data dir (default ~/.tiny-agent)
-  TINY_AGENT_BASE_URL     OpenAI-compatible base URL
-  TINY_AGENT_MODEL        model name
-  TINY_AGENT_API_KEY      API key
-  TINY_AGENT_API_KEY_ENV  env var holding the API key (default OPENAI_API_KEY)
-  TINY_AGENT_SYSTEM       system prompt
-  TINY_AGENT_EXTENSIONS   extension dirs separated by ; (Windows) or : (Unix)"
+  MOTE_HOME         data dir (default ~/.mote)
+  MOTE_BASE_URL     OpenAI-compatible base URL
+  MOTE_MODEL        model name
+  MOTE_API_KEY      API key
+  MOTE_API_KEY_ENV  env var holding the API key (default OPENAI_API_KEY)
+  MOTE_SYSTEM       system prompt
+  MOTE_EXTENSIONS   extension dirs separated by ; (Windows) or : (Unix)"
 }
 
 fn load_agent() -> Result<Agent, String> {
@@ -368,7 +368,7 @@ fn command_chat(args: &[String]) -> Result<(), String> {
     let (session, _) = parse_common(args);
     let session = session.unwrap_or_else(|| String::from("default"));
     let agent = load_agent()?;
-    eprintln!("tiny-agent chat (session: {session}) — Ctrl+Z then Enter to exit");
+    eprintln!("mote chat (session: {session}) — Ctrl+Z then Enter to exit");
     let stdin = std::io::stdin();
     let mut reader = stdin.lock();
     let mut bytes = Vec::new();
@@ -541,8 +541,8 @@ fn command_job(args: &[String]) -> Result<(), String> {
     let arguments: Value = serde_json::from_str(if raw.trim().is_empty() { "{}" } else { &raw })
         .map_err(|error| format!("invalid job JSON: {error}"))?;
     let (_, home) = Config::load()?;
-    let session = std::env::var("TINY_AGENT_SESSION").unwrap_or_else(|_| String::from("default"));
-    let response = tiny_agent::job::handle_tool(&home, &session, &arguments);
+    let session = mote::config::env_value("SESSION").unwrap_or_else(|| String::from("default"));
+    let response = mote::job::handle_tool(&home, &session, &arguments);
     println!("{response}");
     Ok(())
 }
@@ -576,14 +576,14 @@ fn command_tools() -> Result<(), String> {
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().map(String::as_str) == Some("job-serve") {
-        tiny_agent::job::serve(&args[1..]);
+        mote::job::serve(&args[1..]);
     }
     if args.is_empty() || matches!(args[0].as_str(), "--help" | "-h" | "help") {
         println!("{}", usage());
         return ExitCode::SUCCESS;
     }
     if matches!(args[0].as_str(), "--version" | "-V") {
-        println!("tiny-agent {}", env!("CARGO_PKG_VERSION"));
+        println!("mote {}", env!("CARGO_PKG_VERSION"));
         return ExitCode::SUCCESS;
     }
     let result = match args[0].as_str() {

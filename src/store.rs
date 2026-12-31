@@ -239,7 +239,7 @@ mod tests {
 
     #[test]
     fn roundtrips_messages_and_lists_sessions() {
-        let home = std::env::temp_dir().join(format!("tiny-agent-store-{}", std::process::id()));
+        let home = std::env::temp_dir().join(format!("mote-store-{}", std::process::id()));
         let _ = fs::remove_dir_all(&home);
         let store = SessionStore::new(&home);
         store.append("s1", &StoredMessage::user("hi")).unwrap();
@@ -260,8 +260,7 @@ mod tests {
 
     #[test]
     fn session_cache_sees_appends_from_another_store() {
-        let home =
-            std::env::temp_dir().join(format!("tiny-agent-store-cache-{}", std::process::id()));
+        let home = std::env::temp_dir().join(format!("mote-store-cache-{}", std::process::id()));
         let _ = fs::remove_dir_all(&home);
         let first = SessionStore::new(&home);
         let second = SessionStore::new(&home);
@@ -281,10 +280,8 @@ mod tests {
 
     #[test]
     fn session_cache_is_bounded_and_evicted_sessions_still_load() {
-        let home = std::env::temp_dir().join(format!(
-            "tiny-agent-store-cache-limit-{}",
-            std::process::id()
-        ));
+        let home =
+            std::env::temp_dir().join(format!("mote-store-cache-limit-{}", std::process::id()));
         let _ = fs::remove_dir_all(&home);
         let store = SessionStore::new(&home);
         for index in 0..(SESSION_CACHE_LIMIT + 5) {

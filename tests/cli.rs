@@ -15,10 +15,7 @@ fn temp_dir(tag: &str) -> PathBuf {
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_nanos())
         .unwrap_or(0);
-    let dir = std::env::temp_dir().join(format!(
-        "tiny-agent-cli-{tag}-{}-{nanos}",
-        std::process::id()
-    ));
+    let dir = std::env::temp_dir().join(format!("mote-cli-{tag}-{}-{nanos}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();
     dir
 }
@@ -157,10 +154,10 @@ fn spawn_serve(
     std::process::ChildStdin,
     BufReader<std::process::ChildStdout>,
 ) {
-    let exe = env!("CARGO_BIN_EXE_tiny-agent");
+    let exe = env!("CARGO_BIN_EXE_mote");
     let mut child = Command::new(exe)
         .arg("serve")
-        .env("TINY_AGENT_HOME", home)
+        .env("MOTE_HOME", home)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -198,10 +195,10 @@ fn cli_run_sessions_and_tools_work() {
     let (port, server) = start_mock_provider(1, "cli-answer");
     write_config(&home, port, &extensions);
 
-    let exe = env!("CARGO_BIN_EXE_tiny-agent");
+    let exe = env!("CARGO_BIN_EXE_mote");
     let output = Command::new(exe)
         .args(["run", "--session", "cli", "hello"])
-        .env("TINY_AGENT_HOME", &home)
+        .env("MOTE_HOME", &home)
         .output()
         .expect("run cli");
     assert!(output.status.success(), "{output:?}");
@@ -211,7 +208,7 @@ fn cli_run_sessions_and_tools_work() {
 
     let sessions = Command::new(exe)
         .arg("sessions")
-        .env("TINY_AGENT_HOME", &home)
+        .env("MOTE_HOME", &home)
         .output()
         .expect("sessions");
     assert!(sessions.status.success());
@@ -220,7 +217,7 @@ fn cli_run_sessions_and_tools_work() {
 
     let tools = Command::new(exe)
         .arg("tools")
-        .env("TINY_AGENT_HOME", &home)
+        .env("MOTE_HOME", &home)
         .output()
         .expect("tools");
     assert!(tools.status.success());
@@ -252,10 +249,10 @@ fn serve_handles_send_mount_unmount_and_list_sessions() {
     let (port, server) = start_mock_provider(1, "serve-answer");
     write_config(&home, port, &extensions);
 
-    let exe = env!("CARGO_BIN_EXE_tiny-agent");
+    let exe = env!("CARGO_BIN_EXE_mote");
     let mut child = Command::new(exe)
         .arg("serve")
-        .env("TINY_AGENT_HOME", &home)
+        .env("MOTE_HOME", &home)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())

@@ -1,6 +1,6 @@
 {
   "name": "sh",
-  "description": "Run a shell command and return combined stdout/stderr. Windows uses PowerShell (powershell.exe), Unix /bin/sh; set TINY_AGENT_SHELL to override. Optional cwd and timeout_ms (default 20000).",
+  "description": "Run a shell command and return combined stdout/stderr. Windows uses PowerShell (powershell.exe), Unix /bin/sh; set MOTE_SHELL (or legacy TINY_AGENT_SHELL) to override. Optional cwd and timeout_ms (default 20000).",
   "dangerous": true,
   "parameters": {
     "type": "object",

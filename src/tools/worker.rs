@@ -185,8 +185,7 @@ fn idle_victim(map: &HashMap<String, WorkerSlot>, keep: &str) -> Option<String> 
 }
 
 fn worker_idle_ttl() -> Option<Duration> {
-    let ms = std::env::var("TINY_AGENT_WORKER_IDLE_MS")
-        .ok()
+    let ms = crate::config::env_value("WORKER_IDLE_MS")
         .and_then(|value| value.trim().parse::<u64>().ok())
         .unwrap_or(WORKER_IDLE_DEFAULT_MS);
     (ms > 0).then(|| Duration::from_millis(ms))

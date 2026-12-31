@@ -1,4 +1,4 @@
-# tiny-agent
+# mote
 
 Small, extensible Rust agent core. Keep the core small; features belong in
 external process tools, MCP servers, hooks, or the serve protocol.

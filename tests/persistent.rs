@@ -3,9 +3,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use mote::manifest::parse_manifest;
+use mote::tools::{run_tool, run_tool_with_progress};
 use serde_json::json;
-use tiny_agent::manifest::parse_manifest;
-use tiny_agent::tools::{run_tool, run_tool_with_progress};
 
 fn node_available() -> bool {
     Command::new("node")
@@ -26,7 +26,7 @@ fn unique(tag: &str) -> String {
 }
 
 fn temp_dir(tag: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(unique(&format!("tiny-agent-persistent-{tag}")));
+    let dir = std::env::temp_dir().join(unique(&format!("mote-persistent-{tag}")));
     fs::create_dir_all(&dir).expect("temp dir");
     dir
 }
@@ -36,7 +36,7 @@ fn manifest_for(
     script: &Path,
     manifest_path: &Path,
     extra_args: &[&str],
-) -> tiny_agent::manifest::ToolManifest {
+) -> mote::manifest::ToolManifest {
     let mut args = vec![script.to_string_lossy().into_owned()];
     args.extend(extra_args.iter().map(|value| (*value).to_owned()));
     let manifest = json!({

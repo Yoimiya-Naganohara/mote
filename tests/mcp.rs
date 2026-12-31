@@ -3,9 +3,9 @@ use std::fs;
 use std::process::{Command, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use mote::config::McpServerConfig;
+use mote::mcp::McpPool;
 use serde_json::json;
-use tiny_agent::config::McpServerConfig;
-use tiny_agent::mcp::McpPool;
 
 fn node_available() -> bool {
     Command::new("node")
@@ -59,7 +59,7 @@ fn mcp_pool_reuses_sessions_and_reconnects_after_failure() {
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_nanos())
         .unwrap_or(0);
-    let dir = std::env::temp_dir().join(format!("tiny-agent-mcp-{}-{nanos}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("mote-mcp-{}-{nanos}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();
     let script = dir.join("fake.js");
     let log = dir.join("calls.log");

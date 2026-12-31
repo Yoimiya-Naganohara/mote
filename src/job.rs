@@ -1,6 +1,6 @@
 //! Background jobs that survive the agent exiting.
 //!
-//! `tiny-agent job-serve` is the detached runner (created through WMI on
+//! `mote job-serve` is the detached runner (created through WMI on
 //! Windows or in its own Unix session), listening on loopback with a token in
 //! `<jobs-dir>/runner.json`. Job records and logs are files under the jobs dir.
 use std::collections::HashMap;
@@ -463,8 +463,7 @@ fn ensure_runner(dir: &Path, idle_ms: u64) -> Result<RunnerMeta, String> {
 }
 
 fn call_runner(dir: &Path, request: &Value) -> Result<Value, String> {
-    let idle_ms = std::env::var("TINY_AGENT_JOBS_IDLE_MS")
-        .ok()
+    let idle_ms = crate::config::env_value("JOBS_IDLE_MS")
         .and_then(|value| value.trim().parse::<u64>().ok())
         .unwrap_or(IDLE_DEFAULT_MS);
     let mut meta = ensure_runner(dir, idle_ms)?;
@@ -1149,7 +1148,7 @@ pub fn serve(args: &[String]) -> ! {
     let (dir, idle_ms) = match parse_runner_args(args) {
         Ok(value) => value,
         Err(error) => {
-            eprintln!("tiny-agent job runner: {error}");
+            eprintln!("mote job runner: {error}");
             std::process::exit(2);
         }
     };
@@ -1166,7 +1165,7 @@ pub fn serve(args: &[String]) -> ! {
     let listener = match TcpListener::bind(("127.0.0.1", 0)) {
         Ok(listener) => listener,
         Err(error) => {
-            eprintln!("tiny-agent job runner: listen failed: {error}");
+            eprintln!("mote job runner: listen failed: {error}");
             std::process::exit(1);
         }
     };
@@ -1179,7 +1178,7 @@ pub fn serve(args: &[String]) -> ! {
         version: 1,
     };
     if let Err(error) = write_json_atomic(&runner_file(&dir), &meta) {
-        eprintln!("tiny-agent job runner: write runner.json: {error}");
+        eprintln!("mote job runner: write runner.json: {error}");
         std::process::exit(1);
     }
     loop {

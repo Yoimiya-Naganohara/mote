@@ -6,21 +6,18 @@ use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use mote::config::{Config, HookConfig};
+use mote::hooks;
+use mote::manifest::parse_manifest;
+use mote::provider::parse_sse_stream;
+use mote::store::SessionStore;
+use mote::tools::run_process;
 use serde_json::json;
-use tiny_agent::config::{Config, HookConfig};
-use tiny_agent::hooks;
-use tiny_agent::manifest::parse_manifest;
-use tiny_agent::provider::parse_sse_stream;
-use tiny_agent::store::SessionStore;
-use tiny_agent::tools::run_process;
 
 static HOOK_SEQ: AtomicUsize = AtomicUsize::new(0);
 
 fn temp_dir(tag: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "tiny-agent-core-extra-{tag}-{}",
-        std::process::id()
-    ));
+    let dir = std::env::temp_dir().join(format!("mote-core-extra-{tag}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).expect("create temp dir");
     dir
@@ -57,25 +54,27 @@ fn echo_hook(dir: &Path, event: &str, output: &str) -> HookConfig {
 
 #[test]
 fn config_load_from_handles_bom_default_extensions_and_cleans_api_key() {
-    // The loader also consults TINY_AGENT_* env vars; clear the ones that
-    // could shadow the values coming from config.json.
-    for key in [
-        "TINY_AGENT_HOME",
-        "TINY_AGENT_BASE_URL",
-        "TINY_AGENT_MODEL",
-        "TINY_AGENT_API_KEY_ENV",
-        "TINY_AGENT_API_KEY",
-        "TINY_AGENT_SYSTEM",
-        "TINY_AGENT_EXTENSIONS",
-        "TINY_AGENT_HEADERS",
-        "TINY_AGENT_REQUEST_TIMEOUT_MS",
-        "TINY_AGENT_MAX_RETRIES",
-        "TINY_AGENT_MAX_CONTEXT_MESSAGES",
-        "TINY_AGENT_LAZY_TOOLS",
-    ] {
-        // SAFETY: this is the only test in this binary that touches these
-        // variables, and no test concurrently reads them.
-        unsafe { std::env::remove_var(key) };
+    // The loader also consults MOTE_* (and legacy TINY_AGENT_*) env vars;
+    // clear the ones that could shadow values from config.json.
+    for prefix in ["MOTE", "TINY_AGENT"] {
+        for suffix in [
+            "HOME",
+            "BASE_URL",
+            "MODEL",
+            "API_KEY_ENV",
+            "API_KEY",
+            "SYSTEM",
+            "EXTENSIONS",
+            "HEADERS",
+            "REQUEST_TIMEOUT_MS",
+            "MAX_RETRIES",
+            "MAX_CONTEXT_MESSAGES",
+            "LAZY_TOOLS",
+        ] {
+            // SAFETY: this is the only test in this binary that touches these
+            // variables, and no test concurrently reads them.
+            unsafe { std::env::remove_var(format!("{prefix}_{suffix}")) };
+        }
     }
 
     let home = temp_dir("config");
@@ -100,6 +99,18 @@ fn config_load_from_handles_bom_default_extensions_and_cleans_api_key() {
         "sk-from-file",
         "surrounding quotes/whitespace must be stripped from api_key"
     );
+
+    // Legacy TINY_AGENT_* env vars remain accepted; MOTE_* wins when both exist.
+    unsafe { std::env::set_var("TINY_AGENT_MODEL", "legacy-model") };
+    let legacy = Config::load_from(&home).expect("legacy env fallback");
+    assert_eq!(legacy.model, "legacy-model");
+    unsafe { std::env::set_var("MOTE_MODEL", "new-model") };
+    let preferred = Config::load_from(&home).expect("new env precedence");
+    assert_eq!(preferred.model, "new-model");
+    unsafe {
+        std::env::remove_var("MOTE_MODEL");
+        std::env::remove_var("TINY_AGENT_MODEL");
+    }
 
     let _ = fs::remove_dir_all(&home);
 }

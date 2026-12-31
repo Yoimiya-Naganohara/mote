@@ -119,7 +119,7 @@ impl McpSession {
                 json!({
                     "protocolVersion": PROTOCOL_VERSION,
                     "capabilities": {},
-                    "clientInfo": { "name": "tiny-agent", "version": env!("CARGO_PKG_VERSION") }
+                    "clientInfo": { "name": "mote", "version": env!("CARGO_PKG_VERSION") }
                 }),
             )
             .map_err(McpError::message)?;

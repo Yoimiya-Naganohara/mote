@@ -16,6 +16,12 @@ pub struct BeforeTurn {
 fn invoke(hook: &HookConfig, payload: &Value, home: &Path, session: &str) -> Option<Value> {
     let mut extra: HashMap<String, String> = hook.env.clone();
     extra.insert(
+        String::from("MOTE_HOME"),
+        home.to_string_lossy().into_owned(),
+    );
+    extra.insert(String::from("MOTE_SESSION"), session.to_owned());
+    // Keep legacy hook/extension environment variables populated too.
+    extra.insert(
         String::from("TINY_AGENT_HOME"),
         home.to_string_lossy().into_owned(),
     );
@@ -155,7 +161,7 @@ mod tests {
 
     #[test]
     fn failing_hooks_are_ignored_without_changing_input_or_result() {
-        let missing = format!("tiny-agent-missing-hook-{}", std::process::id());
+        let missing = format!("mote-missing-hook-{}", std::process::id());
         let before = HookConfig {
             event: String::from("before_turn"),
             command: missing.clone(),

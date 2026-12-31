@@ -874,7 +874,7 @@ mod tests {
 
     #[test]
     fn large_tool_outputs_are_saved_as_artifacts() {
-        let home = std::env::temp_dir().join(format!("tiny-agent-artifact-{}", std::process::id()));
+        let home = std::env::temp_dir().join(format!("mote-artifact-{}", std::process::id()));
         let _ = fs::remove_dir_all(&home);
         let text = "x".repeat(100);
         let result = offload_output(&home, "echo", text.clone(), 10);
@@ -892,7 +892,7 @@ mod tests {
 
     #[test]
     fn inspect_context_builds_a_preview_without_mutating_the_session() {
-        let home = std::env::temp_dir().join(format!("tiny-agent-inspect-{}", std::process::id()));
+        let home = std::env::temp_dir().join(format!("mote-inspect-{}", std::process::id()));
         let _ = fs::remove_dir_all(&home);
         fs::create_dir_all(&home).unwrap();
         let config = Config {
@@ -919,7 +919,7 @@ mod tests {
 
     #[test]
     fn config_json_is_hot_reloaded() {
-        let home = std::env::temp_dir().join(format!("tiny-agent-reload-{}", std::process::id()));
+        let home = std::env::temp_dir().join(format!("mote-reload-{}", std::process::id()));
         let _ = fs::remove_dir_all(&home);
         fs::create_dir_all(&home).unwrap();
         fs::write(
@@ -942,7 +942,7 @@ mod tests {
 
     #[test]
     fn tool_find_searches_manifest_and_job_tools() {
-        let home = std::env::temp_dir().join(format!("tiny-agent-toolfind-{}", std::process::id()));
+        let home = std::env::temp_dir().join(format!("mote-toolfind-{}", std::process::id()));
         let _ = fs::remove_dir_all(&home);
         let extensions = home.join("extensions");
         fs::create_dir_all(&extensions).unwrap();
@@ -996,7 +996,7 @@ mod tests {
 
     #[test]
     fn manifests_are_dynamically_mounted_and_unmounted() {
-        let home = std::env::temp_dir().join(format!("tiny-agent-dynamic-{}", std::process::id()));
+        let home = std::env::temp_dir().join(format!("mote-dynamic-{}", std::process::id()));
         let _ = fs::remove_dir_all(&home);
         let extensions = home.join("extensions");
         fs::create_dir_all(&extensions).unwrap();

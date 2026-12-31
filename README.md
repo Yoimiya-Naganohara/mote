@@ -1,9 +1,9 @@
-# tiny-agent
+# mote
 
 A small, extensible agent core:
 
 - Rust single binary (library + CLI)
-- JSONL sessions under `~/.tiny-agent`
+- JSONL sessions under `~/.mote`
 - OpenAI-compatible streaming provider
 - Tool extensions = `*.tool.json` manifest + external process (any language)
 - MCP stdio client as a second tool source
@@ -16,14 +16,14 @@ No UI, daemon, vector database, permission system, or graph runtime is built in.
 
 ```sh
 cargo build --release
-./target/release/tiny-agent --help
+./target/release/mote --help
 ```
 
 Requirements: Rust (edition 2024, 1.88+). Node/Python only if your own extensions use them.
 
 ## Config
 
-`~/.tiny-agent/config.json` (all fields optional):
+`~/.mote/config.json` (all fields optional):
 
 ```json
 {
@@ -45,20 +45,22 @@ Requirements: Rust (edition 2024, 1.88+). Node/Python only if your own extension
   "hooks": [
     { "event": "before_turn", "command": "node", "args": ["hook.js"], "timeout_ms": 5000 }
   ],
-  "headers": { "x-opencode-session": "tiny-agent" }
+  "headers": { "x-opencode-session": "mote" }
 }
 ```
 
 Environment overrides:
 
-- `TINY_AGENT_HOME` (default `~/.tiny-agent`)
-- `TINY_AGENT_BASE_URL`, `TINY_AGENT_MODEL`, `TINY_AGENT_API_KEY`, `TINY_AGENT_API_KEY_ENV`
-- `TINY_AGENT_SYSTEM`
-- `TINY_AGENT_HEADERS` (JSON object of extra provider headers, e.g. `{"x-opencode-session":"tiny-agent"}`)
-- `TINY_AGENT_EXTENSIONS` (`;` on Windows, `:` on Unix)
-- `TINY_AGENT_REQUEST_TIMEOUT_MS`, `TINY_AGENT_MAX_RETRIES`, `TINY_AGENT_MAX_CONTEXT_MESSAGES`
-- `TINY_AGENT_LAZY_TOOLS` (`1`/`true` enables lazy tool discovery)
-- `TINY_AGENT_WORKER_IDLE_MS` (default `300000`; `0` disables idle reaping of persistent tool workers)
+- `MOTE_HOME` (default `~/.mote`)
+- `MOTE_BASE_URL`, `MOTE_MODEL`, `MOTE_API_KEY`, `MOTE_API_KEY_ENV`
+- `MOTE_SYSTEM`
+- `MOTE_HEADERS` (JSON object of extra provider headers, e.g. `{"x-opencode-session":"mote"}`)
+- `MOTE_EXTENSIONS` (`;` on Windows, `:` on Unix)
+- `MOTE_REQUEST_TIMEOUT_MS`, `MOTE_MAX_RETRIES`, `MOTE_MAX_CONTEXT_MESSAGES`
+- `MOTE_LAZY_TOOLS` (`1`/`true` enables lazy tool discovery)
+- `MOTE_WORKER_IDLE_MS` (default `300000`; `0` disables idle reaping of persistent tool workers)
+
+Legacy `TINY_AGENT_*` environment variables and the `~/.tiny-agent` home directory are still accepted when the `MOTE_*` variable or `~/.mote` directory is absent, so existing configs and sessions keep working.
 
 Built-in `tool_find` searches tool names/descriptions and returns matching definitions; with `lazy_tools: true` only `tool_find` plus tools activated during the turn are advertised, so large catalogs do not flood the prompt.
 
@@ -81,16 +83,16 @@ Environment API keys are trimmed of surrounding whitespace and quotes (PowerShel
 ## Commands
 
 ```sh
-tiny-agent run --session demo "hello"
-tiny-agent chat --session demo
-tiny-agent serve
-tiny-agent sessions
-tiny-agent tools
-tiny-agent job '{"operation":"start","command":"echo hi"}'
+mote run --session demo "hello"
+mote chat --session demo
+mote serve
+mote sessions
+mote tools
+mote job '{"operation":"start","command":"echo hi"}'
 ```
 
 `run`/`chat` stream answer text to stdout; tool activity goes to stderr.
-`serve` is tiny-agent's own JSONL protocol (not OpenAI/MCP): it reads one JSON request per line from stdin and writes one JSON object per line to stdout. Multiple sessions may send concurrently; turns for the same session run strictly in arrival order, while turns for different sessions run in parallel. Management requests are handled without waiting for running turns.
+`serve` is mote's own JSONL protocol (not OpenAI/MCP): it reads one JSON request per line from stdin and writes one JSON object per line to stdout. Multiple sessions may send concurrently; turns for the same session run strictly in arrival order, while turns for different sessions run in parallel. Management requests are handled without waiting for running turns.
 
 ```json
 {"type":"hello","id":1}
@@ -141,7 +143,7 @@ Contract:
 - stdout: result text (UTF-8)
 - exit code `0` = success; nonzero stderr/stdout becomes a tool error
 - optional `env`, `inherit_env`, `cwd`, `dangerous`
-- optional `persistent: true`: keep one long-lived worker process and exchange NDJSON lines — request `{"arguments": {...}}`, response `{"result": "..."}` or `{"error": "..."}`, and optional `{"progress": "..."}` lines emitted before the final response; the worker exits on stdin EOF. Calls reuse the same process (serialized per worker), normal tool errors are not retried, transport failures reconnect once, and `timeout_ms: 0` waits without a timeout. The pooled workers are capped at 64 with LRU idle eviction and are reaped after `TINY_AGENT_WORKER_IDLE_MS` (default 5 minutes; `0` disables reaping). Progress lines surface as `AgentEvent::ToolProgress` / serve `tool_progress` events. Example: `echo-worker.tool.json` + `echo-worker.js`.
+- optional `persistent: true`: keep one long-lived worker process and exchange NDJSON lines — request `{"arguments": {...}}`, response `{"result": "..."}` or `{"error": "..."}`, and optional `{"progress": "..."}` lines emitted before the final response; the worker exits on stdin EOF. Calls reuse the same process (serialized per worker), normal tool errors are not retried, transport failures reconnect once, and `timeout_ms: 0` waits without a timeout. The pooled workers are capped at 64 with LRU idle eviction and are reaped after `MOTE_WORKER_IDLE_MS` (default 5 minutes; `0` disables reaping). Progress lines surface as `AgentEvent::ToolProgress` / serve `tool_progress` events. Example: `echo-worker.tool.json` + `echo-worker.js`.
 - secret-looking environment variables are stripped unless listed in `inherit_env`
 - tool names `job`, `tool_find` and the `mcp__` prefix are reserved
 - `timeout_ms` defaults to config `tool_timeout_ms` (30 s)
@@ -158,7 +160,7 @@ Optional external process hooks in `hooks` (fail-open; failures warn on stderr a
 - `after_tool`: stdin `{event,session,tool,arguments,result}`; stdout plain text or JSON `{"result":"..."}` replaces the tool result (redaction/filtering).
 - `after_turn`: stdin `{event,session,text,answer}`; output ignored.
 
-Each hook gets sanitized environment plus `TINY_AGENT_HOME` and `TINY_AGENT_SESSION`; `timeout_ms` defaults to 5 s per hook.
+Each hook gets sanitized environment plus `MOTE_HOME` and `MOTE_SESSION`; `timeout_ms` defaults to 5 s per hook.
 
 ## MCP
 
@@ -166,12 +168,12 @@ Configure `mcp_servers` in `config.json`. On startup the agent handshakes each s
 
 ## Background jobs
 
-The built-in `job` tool manages shell jobs through a detached runner (`tiny-agent job-serve`, started on demand):
+The built-in `job` tool manages shell jobs through a detached runner (`mote job-serve`, started on demand):
 
 - `start`: `command` (shell command), optional `cwd`, `timeout_ms` (0/omitted = unlimited), `label`, `shell`, `env`; returns `job_id`, `log_path`
 - `status`, `wait` (`timeout_ms` default 30000, `0` waits until done; returns `wait_timed_out: true` if still running at the deadline), `list` (current session; `all: true` for every session), `logs` (`lines` tail), `cancel`
 
-State lives in `<home>/jobs/jobs/*.json`; logs in `<home>/jobs/logs/*.log`. On Windows the runner is created through WMI (`Win32_Process.Create`) outside the host Job Object; on Unix in its own process group. It exits after 10 idle minutes without running jobs (`TINY_AGENT_JOBS_IDLE_MS` overrides). Jobs are tagged with the current session.
+State lives in `<home>/jobs/jobs/*.json`; logs in `<home>/jobs/logs/*.log`. On Windows the runner is created through WMI (`Win32_Process.Create`) outside the host Job Object; on Unix in its own process group. It exits after 10 idle minutes without running jobs (`MOTE_JOBS_IDLE_MS` overrides). Jobs are tagged with the current session.
 
 ## Tests
 

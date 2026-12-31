@@ -6,10 +6,10 @@ use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use mote::agent::{Agent, AgentEvent, EventSink};
+use mote::config::Config;
+use mote::store::SessionStore;
 use serde_json::{Value, json};
-use tiny_agent::agent::{Agent, AgentEvent, EventSink};
-use tiny_agent::config::Config;
-use tiny_agent::store::SessionStore;
 
 #[derive(Default)]
 struct CollectSink {
@@ -37,10 +37,7 @@ fn temp_dir() -> PathBuf {
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_nanos())
         .unwrap_or(0);
-    let dir = std::env::temp_dir().join(format!(
-        "tiny-agent-integration-{}-{nanos}",
-        std::process::id()
-    ));
+    let dir = std::env::temp_dir().join(format!("mote-integration-{}-{nanos}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();
     dir
 }

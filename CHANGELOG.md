@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.34 — 2026-12-31
+
+### Security
+- Add pinned `.node-version` (`26.15.1`) with LF enforcement; workflow policy tests require consistency between `.node-version` and every `actions/setup-node` pin across CI, Security and Release workflows.
+
 ## 0.3.33 — 2026-12-31
 
 ### Security

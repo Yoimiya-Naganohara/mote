@@ -370,7 +370,17 @@ for (const key of Object.keys(rustComponentsByJob)) {
   }
 }
 
-const nodeVersion = '26.15.1';
+const pinnedNodeVersion = '26.15.1';
+const nodeVersionPath = path.join(repo, '.node-version');
+if (!fs.existsSync(nodeVersionPath)) {
+  throw new Error('.node-version is missing');
+}
+const nodeVersion = fs.readFileSync(nodeVersionPath, 'utf8').replace(/\r\n/g, '\n').trim();
+if (nodeVersion !== pinnedNodeVersion) {
+  throw new Error(
+    `.node-version must be ${pinnedNodeVersion}, got ${nodeVersion || 'empty'}`,
+  );
+}
 const setupNodeSha = '8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce';
 const nodeJobs = new Set([
   'ci.yml:test',
@@ -1019,6 +1029,7 @@ if (!fs.existsSync(gitattributesPath)) {
 const gitattributes = fs.readFileSync(gitattributesPath, 'utf8').replace(/\r\n/g, '\n');
 for (const required of [
   '* text=auto eol=lf',
+  '.node-version text eol=lf',
   '*.sh text eol=lf',
   '*.js text eol=lf',
   '*.mjs text eol=lf',
@@ -1038,6 +1049,7 @@ for (const required of [
 }
 
 const lineEndingExtensions = [
+  '.node-version',
   '.sh',
   '.js',
   '.mjs',

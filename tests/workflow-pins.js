@@ -173,9 +173,12 @@ for (const required of [
   'tests/signing-macos.sh',
   'node scripts/preflight.js --skip-build',
   'node scripts/verify-reproducible.js',
+  'tool: actionlint shellcheck',
+  'run: actionlint',
+  'run: shellcheck scripts/*.sh tests/*.sh',
 ]) {
   if (!ciWorkflow.includes(required)) {
-    throw new Error(`ci workflow is missing signing fixture test: ${required}`);
+    throw new Error(`ci workflow is missing required lint/preflight content: ${required}`);
   }
 }
 

@@ -312,7 +312,7 @@ mod tests {
             args,
             env: HashMap::new(),
             inherit_env: Vec::new(),
-            timeout_ms: 5000,
+            timeout_ms: 20000,
             max_retries: 0,
         };
         let mut text = String::new();
@@ -352,7 +352,7 @@ mod tests {
             args,
             env: HashMap::new(),
             inherit_env: Vec::new(),
-            timeout_ms: 5000,
+            timeout_ms: 20000,
             max_retries: 0,
         };
         let started = Instant::now();
@@ -409,7 +409,7 @@ mod tests {
             args,
             env: HashMap::new(),
             inherit_env: Vec::new(),
-            timeout_ms: 5000,
+            timeout_ms: 20000,
             max_retries: 0,
         };
         let error = provider

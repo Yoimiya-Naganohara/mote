@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.14 — 2026-12-31
+
+### Added
+- Add `scripts/preflight.js` as a unified local pre-release check (metadata/version consistency, cargo fmt/clippy/test, generated protocol types, workflow policy, release build and binary `--version`). CI test jobs run it with `--skip-build`; `--list` plan and metadata checks are covered by `tests/preflight.js` and workflow policy tests.
+
 ## 0.3.13 — 2026-12-31
 
 ### Security

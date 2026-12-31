@@ -660,6 +660,21 @@ fn anthropic_provider_adapter_works_end_to_end() {
 }
 
 #[test]
+fn preflight_script_plan_is_valid() {
+    if !node_available() {
+        return;
+    }
+    let script = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("preflight.js");
+    let status = Command::new("node")
+        .arg(&script)
+        .status()
+        .expect("run preflight test");
+    assert!(status.success(), "preflight test failed: {status:?}");
+}
+
+#[test]
 fn release_verifier_script_works() {
     if !node_available() {
         return;

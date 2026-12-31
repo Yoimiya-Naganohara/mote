@@ -20,9 +20,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           components: rustfmt, clippy
-      - run: cargo fmt -- --check
-      - run: cargo clippy --all-targets -- -D warnings
-      - run: cargo test
+      - run: node scripts/preflight.js --skip-build
       - if: matrix.os == 'ubuntu-latest'
         run: cargo build --release && node scripts/bench.js 50 --check
 

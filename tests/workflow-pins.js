@@ -158,7 +158,11 @@ if (!fs.existsSync(ciPath)) {
   throw new Error('.github/workflows/ci.yml is missing');
 }
 const ciWorkflow = fs.readFileSync(ciPath, 'utf8').replace(/\r\n/g, '\n');
-for (const required of ['tests/signing-windows.ps1', 'tests/signing-macos.sh']) {
+for (const required of [
+  'tests/signing-windows.ps1',
+  'tests/signing-macos.sh',
+  'node scripts/preflight.js --skip-build',
+]) {
   if (!ciWorkflow.includes(required)) {
     throw new Error(`ci workflow is missing signing fixture test: ${required}`);
   }

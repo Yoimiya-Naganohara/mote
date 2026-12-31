@@ -22,6 +22,89 @@ use crate::cancel::CANCELLED;
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
 const IDLE_DEFAULT_MS: u64 = 10 * 60 * 1000;
+const RUNNER_START_RETRIES_DEFAULT: u32 = 3;
+const RUNNER_START_BACKOFF_MS_DEFAULT: u64 = 250;
+const RUNNER_START_BACKOFF_MS_MAX: u64 = 5_000;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct RunnerStartPolicy {
+    retries: u32,
+    backoff_ms: u64,
+}
+
+impl Default for RunnerStartPolicy {
+    fn default() -> Self {
+        Self {
+            retries: RUNNER_START_RETRIES_DEFAULT,
+            backoff_ms: RUNNER_START_BACKOFF_MS_DEFAULT,
+        }
+    }
+}
+
+impl RunnerStartPolicy {
+    fn from_env() -> Self {
+        Self::from_values(
+            crate::config::env_value("JOBS_START_RETRIES"),
+            crate::config::env_value("JOBS_START_BACKOFF_MS"),
+        )
+    }
+
+    fn from_values(retries: Option<String>, backoff_ms: Option<String>) -> Self {
+        let defaults = Self::default();
+        Self {
+            retries: retries
+                .and_then(|value| value.trim().parse().ok())
+                .unwrap_or(defaults.retries),
+            backoff_ms: backoff_ms
+                .and_then(|value| value.trim().parse().ok())
+                .unwrap_or(defaults.backoff_ms),
+        }
+    }
+
+    fn backoff(&self, retry_index: u32) -> Duration {
+        if self.backoff_ms == 0 {
+            return Duration::ZERO;
+        }
+        let factor = 1u64 << retry_index.min(63);
+        let millis = self
+            .backoff_ms
+            .saturating_mul(factor)
+            .min(RUNNER_START_BACKOFF_MS_MAX);
+        Duration::from_millis(millis)
+    }
+}
+
+fn is_retryable_runner_start_error(error: &str) -> bool {
+    error.contains("Win32_Process.Create returned 8")
+}
+
+fn retry_runner_start<F>(policy: &RunnerStartPolicy, mut attempt: F) -> Result<(), String>
+where
+    F: FnMut() -> Result<(), String>,
+{
+    let mut retry_index = 0u32;
+    loop {
+        match attempt() {
+            Ok(()) => return Ok(()),
+            Err(error) => {
+                if !is_retryable_runner_start_error(&error) || retry_index >= policy.retries {
+                    return Err(error);
+                }
+                let delay = policy.backoff(retry_index);
+                let delay_ms = delay.as_millis();
+                eprintln!(
+                    "warning: job runner start failed (attempt {}/{}): {error}; retrying in {delay_ms} ms",
+                    retry_index + 1,
+                    policy.retries + 1
+                );
+                if !delay.is_zero() {
+                    thread::sleep(delay);
+                }
+                retry_index += 1;
+            }
+        }
+    }
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
 struct JobRecord {
@@ -467,7 +550,8 @@ fn ensure_runner(dir: &Path, idle_ms: u64) -> Result<RunnerMeta, String> {
     }
     let result = (|| -> Result<RunnerMeta, String> {
         let _ = fs::remove_file(&meta_file);
-        start_runner(dir, idle_ms)?;
+        let policy = RunnerStartPolicy::from_env();
+        retry_runner_start(&policy, || start_runner(dir, idle_ms))?;
         let deadline = now_ms() + 15000;
         while now_ms() < deadline {
             if let Some(meta) = read_json::<RunnerMeta>(&meta_file)
@@ -1387,5 +1471,111 @@ pub fn serve(args: &[String]) -> ! {
             std::process::exit(0);
         }
         thread::sleep(Duration::from_millis(25));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn runner_start_policy_defaults_and_overrides() {
+        let defaults = RunnerStartPolicy::default();
+        assert_eq!(
+            defaults,
+            RunnerStartPolicy {
+                retries: RUNNER_START_RETRIES_DEFAULT,
+                backoff_ms: RUNNER_START_BACKOFF_MS_DEFAULT,
+            }
+        );
+        assert_eq!(
+            RunnerStartPolicy::from_values(Some(String::from("0")), Some(String::from("0"))),
+            RunnerStartPolicy {
+                retries: 0,
+                backoff_ms: 0,
+            }
+        );
+        assert_eq!(
+            RunnerStartPolicy::from_values(
+                Some(String::from(" not-a-number ")),
+                Some(String::from("-1"))
+            ),
+            defaults
+        );
+    }
+
+    #[test]
+    fn runner_start_backoff_is_exponential_and_capped() {
+        let policy = RunnerStartPolicy {
+            retries: 10,
+            backoff_ms: 100,
+        };
+        assert_eq!(policy.backoff(0), Duration::from_millis(100));
+        assert_eq!(policy.backoff(1), Duration::from_millis(200));
+        assert_eq!(policy.backoff(2), Duration::from_millis(400));
+        assert_eq!(
+            policy.backoff(20),
+            Duration::from_millis(RUNNER_START_BACKOFF_MS_MAX)
+        );
+        let no_delay = RunnerStartPolicy {
+            retries: 1,
+            backoff_ms: 0,
+        };
+        assert_eq!(no_delay.backoff(0), Duration::ZERO);
+    }
+
+    #[test]
+    fn runner_start_retries_transient_wmi_failure() {
+        let policy = RunnerStartPolicy {
+            retries: 3,
+            backoff_ms: 0,
+        };
+        let mut attempts = 0u32;
+        let result = retry_runner_start(&policy, || {
+            attempts += 1;
+            if attempts < 3 {
+                Err(String::from(
+                    "start job runner: Win32_Process.Create returned 8",
+                ))
+            } else {
+                Ok(())
+            }
+        });
+        assert!(result.is_ok(), "{result:?}");
+        assert_eq!(attempts, 3);
+    }
+
+    #[test]
+    fn runner_start_stops_at_retry_limit() {
+        let policy = RunnerStartPolicy {
+            retries: 2,
+            backoff_ms: 0,
+        };
+        let mut attempts = 0u32;
+        let error = retry_runner_start(&policy, || {
+            attempts += 1;
+            Err(String::from(
+                "start job runner: Win32_Process.Create returned 8",
+            ))
+        })
+        .expect_err("retry limit should fail");
+        assert!(error.contains("Win32_Process.Create returned 8"), "{error}");
+        assert_eq!(attempts, 3);
+    }
+
+    #[test]
+    fn runner_start_does_not_retry_non_transient_errors() {
+        let policy = RunnerStartPolicy {
+            retries: 5,
+            backoff_ms: 0,
+        };
+        let mut attempts = 0u32;
+        let error = retry_runner_start(&policy, || {
+            attempts += 1;
+            Err(String::from("start job runner: access denied"))
+        })
+        .expect_err("permanent error should fail");
+        assert!(error.contains("access denied"), "{error}");
+        assert_eq!(attempts, 1);
     }
 }

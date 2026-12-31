@@ -61,6 +61,9 @@ Environment overrides:
 - `MOTE_WORKER_IDLE_MS` (default `300000`; `0` disables idle reaping of persistent tool workers)
 - `MOTE_WORKER_LIMIT` (default `64`; `0` disables the pool size cap)
 - `MOTE_SESSION_CACHE_LIMIT` (default `128`; `0` disables the in-memory session cache)
+- `MOTE_JOBS_IDLE_MS` (default `600000`; `0` disables idle runner exit)
+- `MOTE_JOBS_START_RETRIES` (default `3`; retries transient Windows `Win32_Process.Create returned 8` startup failures; `0` disables retries)
+- `MOTE_JOBS_START_BACKOFF_MS` (default `250`; base exponential backoff in ms capped at `5000`; `0` disables delay)
 - `MOTE_MCP_TIMEOUT_MS` (default `30000`; fallback when an MCP server has no `timeout_ms`)
 - `MOTE_MCP_IDLE_MS` (default `300000`; lazily reap cached MCP server sessions idle longer than this on the next MCP operation; `0` disables)
 
@@ -119,7 +122,7 @@ mote job '{"operation":"start","command":"echo hi"}'
 
 `hello` (or `ping`) returns protocol metadata:
 ```json
-{"type":"hello","id":1,"protocol":1,"version":"0.3.29","capabilities":["send","hello","cancel","list_sessions","list_tools","inspect","rename","delete","export","mount","unmount","reload"]}
+{"type":"hello","id":1,"protocol":1,"version":"0.3.30","capabilities":["send","hello","cancel","list_sessions","list_tools","inspect","rename","delete","export","mount","unmount","reload"]}
 ```
 
 For `send`, events are `text_delta`, `tool_call`, `tool_progress`, `tool_result`, then `done` or `error`, each carrying the request `id` and `session`. `cancel` matches an in-flight or queued send by `target` (the send request's `id`) and/or `session`; it replies with `{"type":"cancelled","id":...,"count":N}` and the aborted send ends with an `error` whose `message` is `"cancelled"` and `cancelled: true`. Cancellation is cooperative: provider streams check between chunks, process/persistent/MCP tools terminate, and a transcript interrupted mid-tool still records cancelled tool results so the next turn stays valid.
@@ -243,7 +246,7 @@ The built-in `job` tool manages shell jobs through a detached runner (`mote job-
 - `start`: `command` (shell command), optional `cwd`, `timeout_ms` (0/omitted = unlimited), `label`, `shell`, `env`; returns `job_id`, `log_path`
 - `status`, `wait` (`timeout_ms` default 30000, `0` waits until done; returns `wait_timed_out: true` if still running at the deadline), `follow` (`job_id`; streams new log lines as `tool_progress` while running, optional `timeout_ms` default 30000 / `0` unlimited, returns the final log tail and `follow_timed_out: true` on deadline), `list` (current session; `all: true` for every session), `logs` (`lines` tail), `cancel`
 
-State lives in `<home>/jobs/jobs/*.json`; logs in `<home>/jobs/logs/*.log`. On Windows the runner is created through WMI (`Win32_Process.Create`) outside the host Job Object; on Unix in its own process group and job state/logs are restricted to the owner (`0600` files, `0700` job directories). It exits after 10 idle minutes without running jobs (`MOTE_JOBS_IDLE_MS` overrides). Jobs are tagged with the current session.
+State lives in `<home>/jobs/jobs/*.json`; logs in `<home>/jobs/logs/*.log`. On Windows the runner is created through WMI (`Win32_Process.Create`) outside the host Job Object; transient `Win32_Process.Create returned 8` startup failures are retried with bounded exponential backoff (default 3 retries, 250 ms base, 5 s cap; `MOTE_JOBS_START_RETRIES` and `MOTE_JOBS_START_BACKOFF_MS` override, `0` disables retries/delay). On Unix the runner starts in its own process group and job state/logs are restricted to the owner (`0600` files, `0700` job directories). It exits after 10 idle minutes without running jobs (`MOTE_JOBS_IDLE_MS` overrides). Jobs are tagged with the current session.
 
 ## Tests
 
@@ -322,21 +325,21 @@ MOTE_TARGET=x86_64-apple-darwin bash scripts/package.sh
 Pushing a `v*` tag runs the Release workflow: it builds and packages Linux x64, Windows x64 and macOS arm64/x64, attests build provenance for each archive/checksum, verifies every SHA-256 checksum, generates a CycloneDX 1.5 SBOM (`mote-v<version>-sbom.cdx.json`) from `cargo metadata` and includes it in `SHA256SUMS`, writes and attests the combined `SHA256SUMS` asset and attests the SBOM, runs `scripts/verify-release.js` (SHA256SUMS + sidecar checksums, SBOM validation, `gh attestation verify` for all four archives, `.sha256` sidecars, SBOM and `SHA256SUMS`, rejects unexpected unverified files, and runs extraction/smoke checks including Linux `mote --version`; Windows `package.ps1` also extracts and runs `mote.exe --version`, and macOS packaging extracts/runs the host-architecture `mote --version` before upload), and publishes the archives, SBOM and checksums as GitHub Release assets. Verify downloaded assets with `sha256sum -c SHA256SUMS` and/or:
 
 ```sh
-gh release download v0.3.29 -R Yoimiya-Naganohara/mote -D release-artifacts
-node scripts/verify-release.js release-artifacts --version v0.3.29
+gh release download v0.3.30 -R Yoimiya-Naganohara/mote -D release-artifacts
+node scripts/verify-release.js release-artifacts --version v0.3.30
 ```
 
 ```sh
-gh attestation verify mote-v0.3.29-x86_64-unknown-linux-gnu.tar.gz -R Yoimiya-Naganohara/mote
-gh attestation verify mote-v0.3.29-sbom.cdx.json -R Yoimiya-Naganohara/mote
+gh attestation verify mote-v0.3.30-x86_64-unknown-linux-gnu.tar.gz -R Yoimiya-Naganohara/mote
+gh attestation verify mote-v0.3.30-sbom.cdx.json -R Yoimiya-Naganohara/mote
 ```
 
 Install a published release binary into `<home>/bin` (`~/.mote/bin`), verifying the release SHA-256 automatically:
 
 ```sh
 node scripts/install.js                                       # latest GitHub release
-node scripts/install.js --version v0.3.29                     # specific tag
-node scripts/install.js --version v0.3.29 --verify-attestation # require gh attestation verify
+node scripts/install.js --version v0.3.30                     # specific tag
+node scripts/install.js --version v0.3.30 --verify-attestation # require gh attestation verify
 node scripts/install.js --sbom-dir ./sbom --verify-attestation # also download + verify SBOM
 node scripts/install.js --dir ./bin --force                   # custom directory / overwrite
 ```

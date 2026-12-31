@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.30 — 2026-12-31
+
+### Fixed
+- Retry transient Windows job runner startup failures (`Win32_Process.Create returned 8`) with configurable bounded exponential backoff: `MOTE_JOBS_START_RETRIES` (default 3; `0` disables retries) and `MOTE_JOBS_START_BACKOFF_MS` (default 250 ms base, capped at 5000 ms; `0` disables delay). Added unit tests for policy parsing, exponential/capped backoff, retry success, retry exhaustion and non-transient failure handling.
+
 ## 0.3.29 — 2026-12-31
 
 ### Fixed

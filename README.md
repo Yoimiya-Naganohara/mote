@@ -181,6 +181,13 @@ cargo clippy --all-targets -- -D warnings
 cargo fmt -- --check
 ```
 
+Benchmark local `serve` throughput and tool overhead (requires release build and Node):
+
+```sh
+cargo build --release
+node scripts/bench.js
+```
+
 ## Scope / next steps
 
 This is v0.1: core loop, sessions, manifest tools (including persistent workers), MCP, hooks, artifact offload, background jobs, CLI and serve protocol. Deliberately absent: UI, built-in memory/RAG (the `examples/memory.*` extension shows the intended path), workflow graphs, permissions/sandbox, provider-specific auth beyond OpenAI-compatible bearer. Add those as separate extensions/clients rather than in the core.

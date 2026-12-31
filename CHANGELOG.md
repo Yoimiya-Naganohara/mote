@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.1 — 2026-12-31
+
+### Security
+- Release workflow now generates GitHub build provenance attestations (`actions/attest-build-provenance@v4`) for all platform archives and checksums; verify downloaded assets with `gh attestation verify <file> -R Yoimiya-Naganohara/mote`.
+
 ## 0.3.0 — 2026-12-31
 
 ### Added

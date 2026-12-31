@@ -153,6 +153,17 @@ for (const required of [
   }
 }
 
+const ciPath = path.join(workflowDir, 'ci.yml');
+if (!fs.existsSync(ciPath)) {
+  throw new Error('.github/workflows/ci.yml is missing');
+}
+const ciWorkflow = fs.readFileSync(ciPath, 'utf8').replace(/\r\n/g, '\n');
+for (const required of ['tests/signing-windows.ps1', 'tests/signing-macos.sh']) {
+  if (!ciWorkflow.includes(required)) {
+    throw new Error(`ci workflow is missing signing fixture test: ${required}`);
+  }
+}
+
 const securityPath = path.join(workflowDir, 'security.yml');
 if (!fs.existsSync(securityPath)) {
   throw new Error('.github/workflows/security.yml is missing');

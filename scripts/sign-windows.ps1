@@ -1,6 +1,8 @@
 param(
   [Parameter(Mandatory = $true)][string]$FilePath,
-  [string]$TimestampUrl = $env:MOTE_WINDOWS_TIMESTAMP_URL
+  [string]$TimestampUrl = $env:MOTE_WINDOWS_TIMESTAMP_URL,
+  [switch]$AllowUntrusted,
+  [switch]$NoTimestamp
 )
 $ErrorActionPreference = 'Stop'
 
@@ -10,7 +12,7 @@ if (-not $env:MOTE_WINDOWS_PFX_BASE64 -or -not $env:MOTE_WINDOWS_PFX_BASE64.Trim
 if (-not $env:MOTE_WINDOWS_PFX_PASSWORD -or -not $env:MOTE_WINDOWS_PFX_PASSWORD.Trim()) {
   throw 'MOTE_WINDOWS_PFX_PASSWORD is required for Windows code signing'
 }
-if (-not $TimestampUrl -or -not $TimestampUrl.Trim()) {
+if (-not $NoTimestamp -and (-not $TimestampUrl -or -not $TimestampUrl.Trim())) {
   $TimestampUrl = 'http://timestamp.digicert.com'
 }
 
@@ -22,12 +24,23 @@ try {
     $pfxPath,
     $env:MOTE_WINDOWS_PFX_PASSWORD
   )
-  $signature = Set-AuthenticodeSignature -FilePath $FilePath -Certificate $cert -HashAlgorithm SHA256 -TimestampServer $TimestampUrl
-  if ($signature.Status -ne 'Valid') {
-    throw "Authenticode signature status is $($signature.Status): $($signature.StatusMessage)"
+  $params = @{
+    FilePath = $FilePath
+    Certificate = $cert
+    HashAlgorithm = 'SHA256'
   }
-  if ($signature.SignerCertificate.Thumbprint -ne $cert.Thumbprint) {
+  if (-not $NoTimestamp) {
+    $params.TimestampServer = $TimestampUrl
+  }
+  $signature = Set-AuthenticodeSignature @params
+  if (-not $signature.SignerCertificate -or $signature.SignerCertificate.Thumbprint -ne $cert.Thumbprint) {
     throw 'Authenticode signer certificate thumbprint mismatch'
+  }
+  if ($signature.Status -ne 'Valid') {
+    $allowedUntrusted = $AllowUntrusted -and $signature.Status -in @('UnknownError', 'NotTrusted')
+    if (-not $allowedUntrusted) {
+      throw "Authenticode signature status is $($signature.Status): $($signature.StatusMessage)"
+    }
   }
   Write-Output "signed (Authenticode): $FilePath"
 } finally {

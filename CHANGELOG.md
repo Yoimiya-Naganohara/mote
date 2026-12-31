@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.13 — 2026-12-31
+
+### Security
+- Extract macOS signing/keychain handling into `scripts/sign-macos.sh` and add executable self-signed fixture tests in CI for Windows Authenticode and macOS codesign/keychain import. Tests verify successful signing, tampered-binary verification failure (`HashMismatch` / invalid signature) and wrong PFX password failure; production signing remains strict (`Valid` + timestamp).
+
 ## 0.3.12 — 2026-12-31
 
 ### Security

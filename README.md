@@ -119,7 +119,7 @@ mote job '{"operation":"start","command":"echo hi"}'
 
 `hello` (or `ping`) returns protocol metadata:
 ```json
-{"type":"hello","id":1,"protocol":1,"version":"0.3.12","capabilities":["send","hello","cancel","list_sessions","list_tools","inspect","rename","delete","export","mount","unmount","reload"]}
+{"type":"hello","id":1,"protocol":1,"version":"0.3.13","capabilities":["send","hello","cancel","list_sessions","list_tools","inspect","rename","delete","export","mount","unmount","reload"]}
 ```
 
 For `send`, events are `text_delta`, `tool_call`, `tool_progress`, `tool_result`, then `done` or `error`, each carrying the request `id` and `session`. `cancel` matches an in-flight or queued send by `target` (the send request's `id`) and/or `session`; it replies with `{"type":"cancelled","id":...,"count":N}` and the aborted send ends with an `error` whose `message` is `"cancelled"` and `cancelled: true`. Cancellation is cooperative: provider streams check between chunks, process/persistent/MCP tools terminate, and a transcript interrupted mid-tool still records cancelled tool results so the next turn stays valid.
@@ -284,21 +284,21 @@ MOTE_TARGET=x86_64-apple-darwin bash scripts/package.sh
 Pushing a `v*` tag runs the Release workflow: it builds and packages Linux x64, Windows x64 and macOS arm64/x64, attests build provenance for each archive/checksum, verifies every SHA-256 checksum, generates a CycloneDX 1.5 SBOM (`mote-v<version>-sbom.cdx.json`) from `cargo metadata` and includes it in `SHA256SUMS`, writes and attests the combined `SHA256SUMS` asset and attests the SBOM, runs `scripts/verify-release.js` (SHA256SUMS + sidecar checksums, SBOM validation, `gh attestation verify` for all four archives, `.sha256` sidecars, SBOM and `SHA256SUMS`, rejects unexpected unverified files, and runs extraction/smoke checks including Linux `mote --version`; Windows `package.ps1` also extracts and runs `mote.exe --version`, and macOS packaging extracts/runs the host-architecture `mote --version` before upload), and publishes the archives, SBOM and checksums as GitHub Release assets. Verify downloaded assets with `sha256sum -c SHA256SUMS` and/or:
 
 ```sh
-gh release download v0.3.12 -R Yoimiya-Naganohara/mote -D release-artifacts
-node scripts/verify-release.js release-artifacts --version v0.3.12
+gh release download v0.3.13 -R Yoimiya-Naganohara/mote -D release-artifacts
+node scripts/verify-release.js release-artifacts --version v0.3.13
 ```
 
 ```sh
-gh attestation verify mote-v0.3.12-x86_64-unknown-linux-gnu.tar.gz -R Yoimiya-Naganohara/mote
-gh attestation verify mote-v0.3.12-sbom.cdx.json -R Yoimiya-Naganohara/mote
+gh attestation verify mote-v0.3.13-x86_64-unknown-linux-gnu.tar.gz -R Yoimiya-Naganohara/mote
+gh attestation verify mote-v0.3.13-sbom.cdx.json -R Yoimiya-Naganohara/mote
 ```
 
 Install a published release binary into `<home>/bin` (`~/.mote/bin`), verifying the release SHA-256 automatically:
 
 ```sh
 node scripts/install.js                                       # latest GitHub release
-node scripts/install.js --version v0.3.12                     # specific tag
-node scripts/install.js --version v0.3.12 --verify-attestation # require gh attestation verify
+node scripts/install.js --version v0.3.13                     # specific tag
+node scripts/install.js --version v0.3.13 --verify-attestation # require gh attestation verify
 node scripts/install.js --sbom-dir ./sbom --verify-attestation # also download + verify SBOM
 node scripts/install.js --dir ./bin --force                   # custom directory / overwrite
 ```
@@ -312,7 +312,8 @@ Supported targets: Windows x64 (`.zip`), Linux x64 (`.tar.gz`), macOS arm64/x64 
 Packaging scripts sign release binaries only when the corresponding environment variables (mapped from repository secrets/vars in the Release workflow) are set; otherwise they print `code signing ... skipped` and produce unsigned artifacts as before. Partial signing settings fail fast.
 
 - Windows Authenticode: `MOTE_WINDOWS_PFX_BASE64`, `MOTE_WINDOWS_PFX_PASSWORD`, optional `MOTE_WINDOWS_TIMESTAMP_URL` (`vars.MOTE_WINDOWS_TIMESTAMP_URL`, default `http://timestamp.digicert.com`). `scripts/sign-windows.ps1` signs `mote.exe` before zipping and requires a valid signature.
-- macOS: `MOTE_MACOS_SIGN_IDENTITY` enables `codesign --force --options runtime --timestamp`; optional certificate import uses `MOTE_MACOS_CERT_P12_BASE64`, `MOTE_MACOS_CERT_PASSWORD`, `MOTE_MACOS_KEYCHAIN_PASSWORD`; optional notarization uses `MOTE_MACOS_NOTARY_APPLE_ID`, `MOTE_MACOS_NOTARY_TEAM_ID`, `MOTE_MACOS_NOTARY_PASSWORD` with `xcrun notarytool submit --wait`.
+- macOS: `MOTE_MACOS_SIGN_IDENTITY` enables `scripts/sign-macos.sh` (`codesign --force --options runtime --timestamp`); optional certificate import uses `MOTE_MACOS_CERT_P12_BASE64`, `MOTE_MACOS_CERT_PASSWORD`, `MOTE_MACOS_KEYCHAIN_PASSWORD` with a temporary keychain; optional notarization uses `MOTE_MACOS_NOTARY_APPLE_ID`, `MOTE_MACOS_NOTARY_TEAM_ID`, `MOTE_MACOS_NOTARY_PASSWORD` with `xcrun notarytool submit --wait`.
+- CI `signing` job (Windows + macOS) generates self-signed code-signing certificates and runs `tests/signing-windows.ps1` / `tests/signing-macos.sh`: it signs a small Rust fixture with the real signing scripts, verifies the signature, confirms a tampered binary fails verification, and confirms a wrong PFX password is rejected. Test-only `-AllowUntrusted`/`-NoTimestamp` and `--no-timestamp` switches are used for self-signed fixtures; production packaging keeps strict verification and timestamping.
 
 ## Scope / next steps
 

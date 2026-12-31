@@ -122,7 +122,7 @@ mote job '{"operation":"start","command":"echo hi"}'
 
 `hello` (or `ping`) returns protocol metadata:
 ```json
-{"type":"hello","id":1,"protocol":1,"version":"0.3.35","capabilities":["send","hello","cancel","list_sessions","list_tools","inspect","rename","delete","export","mount","unmount","reload"]}
+{"type":"hello","id":1,"protocol":1,"version":"0.3.36","capabilities":["send","hello","cancel","list_sessions","list_tools","inspect","rename","delete","export","mount","unmount","reload"]}
 ```
 
 For `send`, events are `text_delta`, `tool_call`, `tool_progress`, `tool_result`, then `done` or `error`, each carrying the request `id` and `session`. `cancel` matches an in-flight or queued send by `target` (the send request's `id`) and/or `session`; it replies with `{"type":"cancelled","id":...,"count":N}` and the aborted send ends with an `error` whose `message` is `"cancelled"` and `cancelled: true`. Cancellation is cooperative: provider streams check between chunks, process/persistent/MCP tools terminate, and a transcript interrupted mid-tool still records cancelled tool results so the next turn stays valid.
@@ -292,6 +292,8 @@ CI and Security workflows pin `cargo-audit` v0.23.0, `cargo-deny` v0.22.3, `carg
 
 CI, Security and Release workflows pin Rust to `1.101.0` via `dtolnay/rust-toolchain`, with `rustfmt, clippy` components for the test job and `llvm-tools-preview` for coverage; `rust-toolchain.toml` pins the same `1.101.0` channel with `profile = "minimal"` and `components = ["rustfmt", "clippy"]`, and `tests/workflow-pins.js` enforces consistency between the toolchain file and all workflow Rust pins.
 
+CI also has an `msrv` job pinned to Rust `1.88.0` matching `Cargo.toml` `rust-version`; it sets `RUSTUP_TOOLCHAIN=1.88.0` to override the repository toolchain file, prints the active versions, runs `cargo build --release --locked`, and runs `cargo test --locked`. Workflow policy tests enforce the 1.88.0 MSRV pin alongside the main 1.101.0 pins.
+
 Jobs that run repository Node scripts pin Node.js `26.15.1` through SHA-pinned `actions/setup-node` v7.2.0 (`8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce`) with `package-manager-cache: false`; `.node-version` pins the same `26.15.1` version, and workflow policy tests require consistency with every setup-node pin and reject unpinned or alternate versions.
 
 Workflows declare deny-all top-level `permissions: {}`, every job declares explicit least-privilege permissions (read-only by default; write scopes limited to release attestation/publish and CodeQL analysis), and every `actions/checkout` sets `persist-credentials: false`; `tests/workflow-pins.js` enforces the exact permission map, safe trigger allowlist (`push`, `pull_request`, `schedule`, `workflow_dispatch`) and checkout credential hardening.
@@ -331,21 +333,21 @@ MOTE_TARGET=x86_64-apple-darwin bash scripts/package.sh
 Pushing a `v*` tag runs the Release workflow: an early `verify-version` job runs `scripts/verify-release-tag.js` and blocks packaging unless the tag matches `Cargo.toml`, `Cargo.lock` and `CHANGELOG.md`; then it builds and packages Linux x64, Windows x64 and macOS arm64/x64, attests build provenance for each archive/checksum, verifies every SHA-256 checksum, generates a CycloneDX 1.5 SBOM (`mote-v<version>-sbom.cdx.json`) from `cargo metadata` and includes it in `SHA256SUMS`, writes and attests the combined `SHA256SUMS` asset and attests the SBOM, runs `scripts/verify-release.js` (SHA256SUMS + sidecar checksums, SBOM validation, `gh attestation verify` for all four archives, `.sha256` sidecars, SBOM and `SHA256SUMS`, rejects unexpected unverified files, and runs extraction/smoke checks including Linux `mote --version`; Windows `package.ps1` also extracts and runs `mote.exe --version`, and macOS packaging extracts/runs the host-architecture `mote --version` before upload), and publishes the archives, SBOM and checksums as GitHub Release assets. Verify downloaded assets with `sha256sum -c SHA256SUMS` and/or:
 
 ```sh
-gh release download v0.3.35 -R Yoimiya-Naganohara/mote -D release-artifacts
-node scripts/verify-release.js release-artifacts --version v0.3.35
+gh release download v0.3.36 -R Yoimiya-Naganohara/mote -D release-artifacts
+node scripts/verify-release.js release-artifacts --version v0.3.36
 ```
 
 ```sh
-gh attestation verify mote-v0.3.35-x86_64-unknown-linux-gnu.tar.gz -R Yoimiya-Naganohara/mote
-gh attestation verify mote-v0.3.35-sbom.cdx.json -R Yoimiya-Naganohara/mote
+gh attestation verify mote-v0.3.36-x86_64-unknown-linux-gnu.tar.gz -R Yoimiya-Naganohara/mote
+gh attestation verify mote-v0.3.36-sbom.cdx.json -R Yoimiya-Naganohara/mote
 ```
 
 Install a published release binary into `<home>/bin` (`~/.mote/bin`), verifying the release SHA-256 automatically:
 
 ```sh
 node scripts/install.js                                       # latest GitHub release
-node scripts/install.js --version v0.3.35                     # specific tag
-node scripts/install.js --version v0.3.35 --verify-attestation # require gh attestation verify
+node scripts/install.js --version v0.3.36                     # specific tag
+node scripts/install.js --version v0.3.36 --verify-attestation # require gh attestation verify
 node scripts/install.js --sbom-dir ./sbom --verify-attestation # also download + verify SBOM
 node scripts/install.js --dir ./bin --force                   # custom directory / overwrite
 ```

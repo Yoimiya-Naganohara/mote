@@ -273,6 +273,20 @@ for (const tool of Object.keys(pinnedToolVersions)) {
 }
 
 const pinnedRustVersion = '1.101.0';
+const pinnedMsrvVersion = '1.88.0';
+const rustManifestPath = path.join(repo, 'Cargo.toml');
+const rustManifest = fs.readFileSync(rustManifestPath, 'utf8').replace(/\r\n/g, '\n');
+const rustVersionField = rustManifest.match(/^rust-version\s*=\s*"([^"]+)"\s*$/m);
+if (!rustVersionField) {
+  throw new Error('Cargo.toml rust-version is missing');
+}
+const cargoMsrvVersion =
+  rustVersionField[1].split('.').length === 2 ? `${rustVersionField[1]}.0` : rustVersionField[1];
+if (cargoMsrvVersion !== pinnedMsrvVersion) {
+  throw new Error(
+    `Cargo.toml rust-version must be ${pinnedMsrvVersion}, got ${rustVersionField[1]}`,
+  );
+}
 const toolchainFilePath = path.join(repo, 'rust-toolchain.toml');
 if (!fs.existsSync(toolchainFilePath)) {
   throw new Error('rust-toolchain.toml is missing');
@@ -310,16 +324,20 @@ if (JSON.stringify(rustToolchainComponents) !== JSON.stringify(['rustfmt', 'clip
 if (new Set(rustToolchainComponents).size !== rustToolchainComponents.length) {
   throw new Error('rust-toolchain.toml has duplicate components');
 }
-const rustComponentsByJob = {
-  'ci.yml:test': rustToolchainComponents.join(', '),
-  'ci.yml:coverage': 'llvm-tools-preview',
-  'ci.yml:audit': null,
-  'ci.yml:deny': null,
-  'ci.yml:signing': null,
-  'release.yml:package': null,
-  'release.yml:publish': null,
-  'security.yml:audit': null,
-  'security.yml:deny': null,
+const rustToolchainByJob = {
+  'ci.yml:test': {
+    toolchain: rustToolchainVersion,
+    components: rustToolchainComponents.join(', '),
+  },
+  'ci.yml:msrv': { toolchain: cargoMsrvVersion, components: null },
+  'ci.yml:coverage': { toolchain: rustToolchainVersion, components: 'llvm-tools-preview' },
+  'ci.yml:audit': { toolchain: rustToolchainVersion, components: null },
+  'ci.yml:deny': { toolchain: rustToolchainVersion, components: null },
+  'ci.yml:signing': { toolchain: rustToolchainVersion, components: null },
+  'release.yml:package': { toolchain: rustToolchainVersion, components: null },
+  'release.yml:publish': { toolchain: rustToolchainVersion, components: null },
+  'security.yml:audit': { toolchain: rustToolchainVersion, components: null },
+  'security.yml:deny': { toolchain: rustToolchainVersion, components: null },
 };
 const rustToolchainJobUses = new Map();
 for (const file of files) {
@@ -337,17 +355,18 @@ for (const file of files) {
       throw new Error(`${file}:${index + 1}: dtolnay/rust-toolchain is outside a job`);
     }
     const key = `${file}:${currentJob}`;
-    if (!Object.hasOwn(rustComponentsByJob, key)) {
+    if (!Object.hasOwn(rustToolchainByJob, key)) {
       throw new Error(`${file}:${index + 1}: unexpected dtolnay/rust-toolchain job ${key}`);
     }
+    const expected = rustToolchainByJob[key];
     const blockText = stepBlock(lines, index);
     const toolchainMatch = blockText.match(/^\s+toolchain:\s*(\S+)\s*$/m);
     if (!toolchainMatch) {
       throw new Error(`${file}:${index + 1}: dtolnay/rust-toolchain must pin toolchain`);
     }
-    if (toolchainMatch[1] !== rustToolchainVersion) {
+    if (toolchainMatch[1] !== expected.toolchain) {
       throw new Error(
-        `${file}:${index + 1}: Rust toolchain must be pinned to ${rustToolchainVersion}, got ${toolchainMatch[1]}`,
+        `${key}: Rust toolchain must be pinned to ${expected.toolchain}, got ${toolchainMatch[1]}`,
       );
     }
     const componentMatches = [...blockText.matchAll(/^\s+components:\s*(.+?)\s*$/gm)];
@@ -355,16 +374,16 @@ for (const file of files) {
       throw new Error(`${file}:${index + 1}: duplicate Rust toolchain components`);
     }
     const components = componentMatches[0]?.[1] ?? null;
-    const expectedComponents = rustComponentsByJob[key];
+    const expectedComponents = expected.components;
     if (components !== expectedComponents) {
       throw new Error(
-        `${file}:${index + 1}: ${key} Rust components must be ${expectedComponents ?? 'none'}, got ${components ?? 'none'}`,
+        `${key}: Rust components must be ${expectedComponents ?? 'none'}, got ${components ?? 'none'}`,
       );
     }
     rustToolchainJobUses.set(key, (rustToolchainJobUses.get(key) ?? 0) + 1);
   }
 }
-for (const key of Object.keys(rustComponentsByJob)) {
+for (const key of Object.keys(rustToolchainByJob)) {
   if (!rustToolchainJobUses.has(key)) {
     throw new Error(`no dtolnay/rust-toolchain use found for required job ${key}`);
   }
@@ -384,6 +403,7 @@ if (nodeVersion !== pinnedNodeVersion) {
 const setupNodeSha = '8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce';
 const nodeJobs = new Set([
   'ci.yml:test',
+  'ci.yml:msrv',
   'release.yml:verify-version',
   'release.yml:package',
   'release.yml:publish',
@@ -455,6 +475,7 @@ for (const key of nodeJobs) {
 const expectedTopPermissions = {};
 const expectedJobPermissions = {
   'ci.yml:test': { contents: 'read' },
+  'ci.yml:msrv': { contents: 'read' },
   'ci.yml:coverage': { contents: 'read' },
   'ci.yml:audit': { contents: 'read' },
   'ci.yml:deny': { contents: 'read' },
@@ -734,6 +755,20 @@ for (const required of [
 ]) {
   if (!ciWorkflow.includes(required)) {
     throw new Error(`ci workflow is missing required lint/preflight content: ${required}`);
+  }
+}
+const msrvJob = readJobs(ciWorkflow).get('msrv');
+if (!msrvJob) throw new Error('ci workflow is missing msrv job');
+const msrvJobText = msrvJob.join('\n');
+for (const required of [
+  'RUSTUP_TOOLCHAIN: 1.88.0',
+  'toolchain: 1.88.0',
+  'rustc --version && cargo --version',
+  'run: cargo build --release --locked',
+  'run: cargo test --locked',
+]) {
+  if (!msrvJobText.includes(required)) {
+    throw new Error(`ci msrv job is missing required content: ${required}`);
   }
 }
 

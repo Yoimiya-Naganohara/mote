@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.36 — 2026-12-31
+
+### Security
+- Add a pinned MSRV CI job using Rust 1.88.0 matching `Cargo.toml` `rust-version`, setting `RUSTUP_TOOLCHAIN=1.88.0` to override the repository 1.101.0 toolchain file, verifying the active toolchain, building with `--locked` and running `cargo test --locked`; workflow policy tests enforce the 1.88.0 MSRV pin alongside every 1.101.0 workflow pin.
+
 ## 0.3.35 — 2026-12-31
 
 ### Security

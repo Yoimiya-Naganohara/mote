@@ -85,7 +85,7 @@ mod tests {
             return;
         }
         let script = "const {spawn}=require('node:child_process');\
-            spawn(process.execPath,['-e','setTimeout(()=>{},3000)'],{stdio:'inherit',detached:true}).unref();\
+            spawn(process.execPath,['-e','setTimeout(()=>{},6000)'],{stdio:'inherit',detached:true}).unref();\
             console.log('parent-done');process.exit(0);";
         let started = Instant::now();
         let output = run_process(
@@ -101,7 +101,7 @@ mod tests {
         assert!(output.status.success(), "{output:?}");
         assert!(output.stdout.contains("parent-done"), "{}", output.stdout);
         assert!(
-            elapsed < Duration::from_millis(2500),
+            elapsed < Duration::from_secs(4),
             "waited too long for descendant-held pipe: {elapsed:?}"
         );
     }

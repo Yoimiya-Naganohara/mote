@@ -1,11 +1,19 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
 use super::client::{McpError, McpSession};
 use crate::cancel::CANCELLED;
 use crate::config::McpServerConfig;
+
+const DEFAULT_IDLE_MS: u64 = 300_000;
+
+struct PooledSession {
+    session: Arc<Mutex<McpSession>>,
+    last_used: Instant,
+}
 
 #[derive(Clone, Debug)]
 pub struct McpTool {
@@ -47,14 +55,29 @@ fn sanitize(value: &str) -> String {
 /// without reconnecting or replaying the request.
 pub struct McpPool {
     servers: Vec<McpServerConfig>,
-    sessions: Mutex<HashMap<String, Arc<Mutex<McpSession>>>>,
+    sessions: Mutex<HashMap<String, PooledSession>>,
+    idle_timeout: Option<Duration>,
 }
 
 impl McpPool {
     pub fn new(servers: Vec<McpServerConfig>) -> Self {
+        let idle_ms = crate::config::env_value("MCP_IDLE_MS")
+            .and_then(|value| value.trim().parse::<u64>().ok())
+            .unwrap_or(DEFAULT_IDLE_MS);
+        Self::new_with_idle_timeout(
+            servers,
+            (idle_ms > 0).then(|| Duration::from_millis(idle_ms)),
+        )
+    }
+
+    pub fn new_with_idle_timeout(
+        servers: Vec<McpServerConfig>,
+        idle_timeout: Option<Duration>,
+    ) -> Self {
         Self {
             servers,
             sessions: Mutex::new(HashMap::new()),
+            idle_timeout,
         }
     }
 
@@ -62,17 +85,49 @@ impl McpPool {
         self.servers.iter().find(|server| server.name == name)
     }
 
+    fn reap_idle(&self, sessions: &mut HashMap<String, PooledSession>) {
+        let Some(idle_timeout) = self.idle_timeout else {
+            return;
+        };
+        let now = Instant::now();
+        sessions.retain(|_, pooled| {
+            let idle = now.saturating_duration_since(pooled.last_used) >= idle_timeout;
+            let only_pool_holds_session = Arc::strong_count(&pooled.session) == 1;
+            !(idle && only_pool_holds_session)
+        });
+    }
+
     fn session(&self, server: &McpServerConfig) -> Result<Arc<Mutex<McpSession>>, String> {
         let mut sessions = self
             .sessions
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if let Some(session) = sessions.get(&server.name) {
-            return Ok(session.clone());
+        self.reap_idle(&mut sessions);
+        if let Some(pooled) = sessions.get_mut(&server.name) {
+            pooled.last_used = Instant::now();
+            return Ok(pooled.session.clone());
         }
         let session = Arc::new(Mutex::new(McpSession::connect(server)?));
-        sessions.insert(server.name.clone(), session.clone());
+        sessions.insert(
+            server.name.clone(),
+            PooledSession {
+                session: session.clone(),
+                last_used: Instant::now(),
+            },
+        );
         Ok(session)
+    }
+
+    fn touch(&self, name: &str, target: &Arc<Mutex<McpSession>>) {
+        let mut sessions = self
+            .sessions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(pooled) = sessions.get_mut(name)
+            && Arc::ptr_eq(&pooled.session, target)
+        {
+            pooled.last_used = Instant::now();
+        }
     }
 
     fn evict(&self, name: &str, target: &Arc<Mutex<McpSession>>) {
@@ -81,7 +136,7 @@ impl McpPool {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         if let Some(current) = sessions.get(name)
-            && Arc::ptr_eq(current, target)
+            && Arc::ptr_eq(&current.session, target)
         {
             sessions.remove(name);
         }
@@ -101,6 +156,7 @@ impl McpPool {
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
                 operation(&mut guard)
             };
+            self.touch(&server.name, &session);
             match result {
                 Ok(value) => return Ok(value),
                 Err(McpError::Cancelled) => {

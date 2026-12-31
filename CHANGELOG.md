@@ -1,5 +1,8 @@
 # Changelog
 
+## Unreleased
+- MCP pool lazily reaps idle server sessions on the next MCP operation (`MOTE_MCP_IDLE_MS`, default `300000`; `0` disables), never evicting sessions with in-flight calls.
+
 ## 0.3.1 — 2026-12-31
 
 ### Security

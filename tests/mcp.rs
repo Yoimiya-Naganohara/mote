@@ -176,3 +176,75 @@ fn mcp_pool_reuses_sessions_and_reconnects_after_failure() {
     drop(pool);
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn mcp_pool_reaps_idle_sessions_lazily() {
+    if !node_available() {
+        return;
+    }
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or(0);
+    let dir = std::env::temp_dir().join(format!("mote-mcp-idle-{}-{nanos}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let script = dir.join("fake.js");
+    let log = dir.join("calls.log");
+    fs::write(&script, FAKE_SERVER).unwrap();
+    let server = McpServerConfig {
+        name: String::from("fake"),
+        command: String::from("node"),
+        args: vec![
+            script.to_string_lossy().into_owned(),
+            log.to_string_lossy().into_owned(),
+        ],
+        env: HashMap::new(),
+        inherit_env: Vec::new(),
+        timeout_ms: Some(5000),
+    };
+    let pool =
+        McpPool::new_with_idle_timeout(vec![server.clone()], Some(Duration::from_millis(150)));
+    let (tools, errors) = pool.discover_tools();
+    assert!(errors.is_empty(), "{errors:?}");
+    assert_eq!(
+        pool.call_tool(&tools[0], &json!({ "text": "one" }))
+            .expect("first call"),
+        "echo:one:calls=1"
+    );
+    assert_eq!(
+        pool.call_tool(&tools[0], &json!({ "text": "two" }))
+            .expect("second call"),
+        "echo:two:calls=2"
+    );
+    thread::sleep(Duration::from_millis(300));
+    assert_eq!(
+        pool.call_tool(&tools[0], &json!({ "text": "three" }))
+            .expect("reconnected after idle"),
+        "echo:three:calls=1"
+    );
+    assert_eq!(
+        pool.call_tool(&tools[0], &json!({ "text": "four" }))
+            .expect("same session after reconnect"),
+        "echo:four:calls=2"
+    );
+    drop(pool);
+
+    let retained = McpPool::new_with_idle_timeout(vec![server], None);
+    let (tools, errors) = retained.discover_tools();
+    assert!(errors.is_empty(), "{errors:?}");
+    assert_eq!(
+        retained
+            .call_tool(&tools[0], &json!({ "text": "alpha" }))
+            .expect("first retained call"),
+        "echo:alpha:calls=1"
+    );
+    thread::sleep(Duration::from_millis(200));
+    assert_eq!(
+        retained
+            .call_tool(&tools[0], &json!({ "text": "beta" }))
+            .expect("second retained call"),
+        "echo:beta:calls=2"
+    );
+    drop(retained);
+    let _ = fs::remove_dir_all(&dir);
+}

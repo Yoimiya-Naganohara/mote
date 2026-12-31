@@ -4,7 +4,7 @@ use std::net::TcpListener;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::thread;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use mote::agent::{Agent, AgentEvent, EventSink};
 use mote::cancel::{CANCELLED, CancelToken};
@@ -446,12 +446,18 @@ fn agent_cancel_during_tool_records_cancelled_tool_result() {
     let home = temp_dir();
     let extensions = home.join("extensions");
     fs::create_dir_all(&extensions).unwrap();
+    let marker = home.join("slow-tool-started");
+    let marker_arg = marker.to_string_lossy().into_owned();
     let manifest = if cfg!(windows) {
         json!({
             "name": "slow_tool",
             "description": "slow cancellation test",
             "command": "powershell.exe",
-            "args": ["-NoProfile", "-Command", "Start-Sleep -Seconds 20"],
+            "args": [
+                "-NoProfile",
+                "-Command",
+                format!("Set-Content -LiteralPath '{marker_arg}' -Value started; Start-Sleep -Seconds 20")
+            ],
             "parameters": { "type": "object", "properties": {} }
         })
     } else {
@@ -459,7 +465,7 @@ fn agent_cancel_during_tool_records_cancelled_tool_result() {
             "name": "slow_tool",
             "description": "slow cancellation test",
             "command": "sh",
-            "args": ["-c", "sleep 20"],
+            "args": ["-c", format!("touch '{marker_arg}'; sleep 20")],
             "parameters": { "type": "object", "properties": {} }
         })
     };
@@ -479,7 +485,11 @@ fn agent_cancel_during_tool_records_cancelled_tool_result() {
             let mut sink = CollectSink::default();
             agent.run_turn_cancellable("cancel-tool", "go", &mut sink, &worker_cancel)
         });
-        thread::sleep(Duration::from_millis(250));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !marker.exists() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert!(marker.exists(), "slow tool did not start");
         cancel.cancel();
         handle.join().expect("agent thread")
     });

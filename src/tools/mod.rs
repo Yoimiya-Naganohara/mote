@@ -74,35 +74,34 @@ mod tests {
 
     #[test]
     fn process_returns_after_child_exit_even_if_descendant_holds_pipes() {
-        if !std::process::Command::new("node")
-            .arg("--version")
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .map(|status| status.success())
-            .unwrap_or(false)
-        {
-            return;
-        }
-        let script = "const {spawn}=require('node:child_process');\
-            spawn(process.execPath,['-e','setTimeout(()=>{},6000)'],{stdio:'inherit',detached:true}).unref();\
-            console.log('parent-done');process.exit(0);";
+        let (command, args) = if cfg!(windows) {
+            (
+                "cmd",
+                vec![
+                    String::from("/C"),
+                    String::from(
+                        "start /B powershell.exe -NoProfile -Command Start-Sleep -Seconds 15 & echo parent-done",
+                    ),
+                ],
+            )
+        } else {
+            (
+                "sh",
+                vec![
+                    String::from("-c"),
+                    String::from("(sleep 15) & echo parent-done"),
+                ],
+            )
+        };
         let started = Instant::now();
-        let output = run_process(
-            "node",
-            &[String::from("-e"), String::from(script)],
-            Vec::new(),
-            None,
-            "",
-            5000,
-        )
-        .expect("run process");
+        let output = run_process(command, &args, std::env::vars().collect(), None, "", 20000)
+            .expect("run process");
         let elapsed = started.elapsed();
         assert!(output.status.success(), "{output:?}");
         assert!(output.stdout.contains("parent-done"), "{}", output.stdout);
         assert!(
-            elapsed < Duration::from_secs(4),
-            "waited too long for descendant-held pipe: {elapsed:?}"
+            elapsed < Duration::from_secs(7),
+            "waited for descendant-held pipes instead of returning after child exit: {elapsed:?}"
         );
     }
 

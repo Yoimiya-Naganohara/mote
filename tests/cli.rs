@@ -659,6 +659,21 @@ fn extension_installer_works() {
 }
 
 #[test]
+fn protocol_types_are_generated_from_schema() {
+    if !node_available() {
+        return;
+    }
+    let script = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("protocol-types.js");
+    let status = Command::new("node")
+        .arg(&script)
+        .status()
+        .expect("run protocol types test");
+    assert!(status.success(), "protocol types test failed: {status:?}");
+}
+
+#[test]
 fn serve_protocol_schema_is_valid_json() {
     let schema: Value = serde_json::from_str(include_str!("../docs/serve-protocol.schema.json"))
         .expect("serve protocol schema JSON");

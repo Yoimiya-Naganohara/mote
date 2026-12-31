@@ -141,6 +141,13 @@ await client.close();
 
 It exposes `hello`, `send` (with events + abort-to-cancel), `cancel`, `listSessions`, `rename`, `deleteSession`, `exportSession`, `inspect`, `mount`, `unmount`, `reload`.
 
+Protocol TypeScript declarations (`examples/serve-protocol.generated.d.ts`) are generated from `docs/serve-protocol.schema.json` and the SDK declarations import them. Regenerate or verify them with:
+
+```sh
+node scripts/generate-protocol-types.js
+node scripts/generate-protocol-types.js --check
+```
+
 ### HTTP bridge example
 
 `node examples/http-bridge.js [port]` wraps a local `mote serve` child process with a small HTTP/SSE adapter (default `127.0.0.1:8787`):

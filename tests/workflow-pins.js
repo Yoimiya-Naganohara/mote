@@ -840,6 +840,60 @@ for (const required of [
   }
 }
 
+const cargoLockPath = path.join(repo, 'Cargo.lock');
+if (!fs.existsSync(cargoLockPath)) {
+  throw new Error('Cargo.lock is missing');
+}
+const cargoLock = fs.readFileSync(cargoLockPath, 'utf8').replace(/\r\n/g, '\n');
+if (!/^version = 4$/m.test(cargoLock)) {
+  throw new Error('Cargo.lock must use lockfile version 4');
+}
+const cargoToml = fs.readFileSync(path.join(repo, 'Cargo.toml'), 'utf8').replace(/\r\n/g, '\n');
+const cargoVersionMatch = cargoToml.match(/^version\s*=\s*"([^"]+)"\s*$/m);
+if (!cargoVersionMatch) throw new Error('Cargo.toml version is missing');
+const lockPackages = cargoLock.split(/^\[\[package\]\]\s*$/m).slice(1);
+if (lockPackages.length === 0) throw new Error('Cargo.lock has no packages');
+const lockPackageKeys = new Set();
+let lockRootPackages = 0;
+for (const block of lockPackages) {
+  const nameMatch = block.match(/^name = "([^"]+)"\s*$/m);
+  const versionMatch = block.match(/^version = "([^"]+)"\s*$/m);
+  const sourceMatch = block.match(/^source = "([^"]+)"\s*$/m);
+  const checksumMatch = block.match(/^checksum = "([0-9a-f]{64})"\s*$/m);
+  if (!nameMatch || !versionMatch) {
+    throw new Error('Cargo.lock package entry is missing name or version');
+  }
+  const key = `${nameMatch[1]}@${versionMatch[1]}`;
+  if (lockPackageKeys.has(key)) {
+    throw new Error(`Cargo.lock contains duplicate package ${key}`);
+  }
+  lockPackageKeys.add(key);
+  if (nameMatch[1] === 'mote') {
+    lockRootPackages += 1;
+    if (lockRootPackages > 1) throw new Error('Cargo.lock contains multiple root mote packages');
+    if (versionMatch[1] !== cargoVersionMatch[1]) {
+      throw new Error(
+        `Cargo.lock root version ${versionMatch[1]} does not match Cargo.toml ${cargoVersionMatch[1]}`,
+      );
+    }
+    if (sourceMatch) throw new Error('Cargo.lock root package must not declare a source');
+    if (checksumMatch) throw new Error('Cargo.lock root package must not declare a checksum');
+    continue;
+  }
+  if (
+    !sourceMatch ||
+    sourceMatch[1] !== 'registry+https://github.com/rust-lang/crates.io-index'
+  ) {
+    throw new Error(
+      `Cargo.lock package ${key} must come exclusively from the crates.io registry`,
+    );
+  }
+  if (!checksumMatch) {
+    throw new Error(`Cargo.lock package ${key} is missing a valid SHA-256 checksum`);
+  }
+}
+if (lockRootPackages !== 1) throw new Error('Cargo.lock must contain exactly one root mote package');
+
 // cargo fmt and cargo audit do not accept --locked and never modify Cargo.lock.
 const lockedCargoSubcommands = ['build', 'test', 'clippy', 'llvm-cov', 'deny', 'metadata'];
 const lockedCargoPattern = new RegExp(

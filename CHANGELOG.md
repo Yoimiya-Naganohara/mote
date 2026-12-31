@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.31 — 2026-12-31
+
+### Security
+- Add static `Cargo.lock` integrity policy: lockfile version 4, exactly one root `mote` package matching `Cargo.toml`, every external package sourced exclusively from crates.io with a valid SHA-256 checksum, no duplicate package versions or git/path sources; enforced by workflow policy tests.
+- Enable manual `workflow_dispatch` runs for the CI workflow.
+
 ## 0.3.30 — 2026-12-31
 
 ### Fixed

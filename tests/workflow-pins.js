@@ -348,6 +348,11 @@ for (const file of files) {
         `${file}:${index + 1}: Node.js must be pinned to ${nodeVersion}, got ${versionMatch[1]}`,
       );
     }
+    if (!/^\s+package-manager-cache:\s*false\s*$/m.test(blockText)) {
+      throw new Error(
+        `${file}:${index + 1}: actions/setup-node must disable package-manager-cache`,
+      );
+    }
     setupNodeJobUses.set(key, 1);
   }
   const workflowJobs = readJobs(text);
@@ -532,6 +537,8 @@ for (const required of [
   'tool: shellcheck',
   'bash scripts/install-actionlint.sh',
   'run: actionlint',
+  'bash scripts/install-zizmor.sh',
+  'run: zizmor .github/workflows',
   'run: shellcheck scripts/*.sh tests/*.sh',
   'run: ./scripts/lint-powershell.ps1',
 ]) {
@@ -550,6 +557,20 @@ if (
   !actionlintScript.includes('8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8')
 ) {
   throw new Error('actionlint installer must pin version 1.7.12 and its SHA-256 checksum');
+}
+
+const zizmorScriptPath = path.join(repo, 'scripts', 'install-zizmor.sh');
+if (!fs.existsSync(zizmorScriptPath)) {
+  throw new Error('scripts/install-zizmor.sh is missing');
+}
+const zizmorScript = fs.readFileSync(zizmorScriptPath, 'utf8');
+if (
+  !zizmorScript.includes('1.34.0') ||
+  !zizmorScript.includes('00033f081cb32597a3b65c1eb127d463fa2ea3a568ff3f0c0a0b7eeb4c0fed50') ||
+  !zizmorScript.includes('sha256sum -c -') ||
+  !zizmorScript.includes('GITHUB_PATH')
+) {
+  throw new Error('zizmor installer must pin version 1.34.0 and verify its SHA-256 checksum');
 }
 
 const pssaInstallerPath = path.join(repo, 'scripts', 'install-psscriptanalyzer.ps1');

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.22 — 2026-12-31
+
+### Security
+- Add pinned zizmor v1.34.0 workflow-security static analysis: checksum-verified `scripts/install-zizmor.sh` installs the Linux release binary, the CI `lint` job audits `.github/workflows`, and workflow policy tests enforce the installer pin and command.
+- Disable `package-manager-cache` on all `actions/setup-node` steps to prevent cache-poisoning findings in release workflows; policy tests require `package-manager-cache: false`.
+
 ## 0.3.21 — 2026-12-31
 
 ### Security

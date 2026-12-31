@@ -119,7 +119,7 @@ mote job '{"operation":"start","command":"echo hi"}'
 
 `hello` (or `ping`) returns protocol metadata:
 ```json
-{"type":"hello","id":1,"protocol":1,"version":"0.3.21","capabilities":["send","hello","cancel","list_sessions","list_tools","inspect","rename","delete","export","mount","unmount","reload"]}
+{"type":"hello","id":1,"protocol":1,"version":"0.3.22","capabilities":["send","hello","cancel","list_sessions","list_tools","inspect","rename","delete","export","mount","unmount","reload"]}
 ```
 
 For `send`, events are `text_delta`, `tool_call`, `tool_progress`, `tool_result`, then `done` or `error`, each carrying the request `id` and `session`. `cancel` matches an in-flight or queued send by `target` (the send request's `id`) and/or `session`; it replies with `{"type":"cancelled","id":...,"count":N}` and the aborted send ends with an `error` whose `message` is `"cancelled"` and `cancelled: true`. Cancellation is cooperative: provider streams check between chunks, process/persistent/MCP tools terminate, and a transcript interrupted mid-tool still records cancelled tool results so the next turn stays valid.
@@ -270,7 +270,7 @@ node scripts/verify-reproducible.js --target <rust-target>   # compare existing 
 
 CI Ubuntu and every Release package job run `verify-reproducible.js --target <target>` before attestation/upload.
 
-CI `lint` job runs `actionlint` on all workflows, `shellcheck scripts/*.sh tests/*.sh`, and `scripts/lint-powershell.ps1` over `scripts/` and `tests/`; `shellcheck` v0.12.0 is installed through pinned `taiki-e/install-action` with explicit checksum verification and no fallback, `actionlint` v1.7.12 by checksum-verified `scripts/install-actionlint.sh`, and PSScriptAnalyzer v1.25.0 by checksum-verified `scripts/install-psscriptanalyzer.ps1`.
+CI `lint` job runs `actionlint` on all workflows, `zizmor .github/workflows` workflow-security analysis, `shellcheck scripts/*.sh tests/*.sh`, and `scripts/lint-powershell.ps1` over `scripts/` and `tests/`; `shellcheck` v0.12.0 is installed through pinned `taiki-e/install-action` with explicit checksum verification and no fallback, `actionlint` v1.7.12 by checksum-verified `scripts/install-actionlint.sh`, `zizmor` v1.34.0 by checksum-verified `scripts/install-zizmor.sh`, and PSScriptAnalyzer v1.25.0 by checksum-verified `scripts/install-psscriptanalyzer.ps1`.
 
 Dependency supply-chain checks (also run by CI):
 
@@ -285,7 +285,7 @@ CI and Security workflows pin `cargo-audit` v0.23.0, `cargo-deny` v0.22.3, `carg
 
 CI, Security and Release workflows also pin Rust to `1.101.0` via `dtolnay/rust-toolchain`, with `rustfmt, clippy` components for the test job and `llvm-tools-preview` for coverage; `tests/workflow-pins.js` enforces the toolchain version and exact component sets.
 
-Jobs that run repository Node scripts pin Node.js `26.15.1` through SHA-pinned `actions/setup-node` v7.2.0 (`8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce`); workflow policy tests require `setup-node` in every Node-executing job and reject unpinned or alternate versions.
+Jobs that run repository Node scripts pin Node.js `26.15.1` through SHA-pinned `actions/setup-node` v7.2.0 (`8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce`) with `package-manager-cache: false`; workflow policy tests require `setup-node` in every Node-executing job and reject unpinned or alternate versions.
 
 Every workflow job declares explicit least-privilege permissions (read-only by default; write scopes limited to release attestation/publish and CodeQL analysis) and every `actions/checkout` sets `persist-credentials: false`; `tests/workflow-pins.js` enforces the exact permission map and checkout credential hardening.
 
@@ -314,21 +314,21 @@ MOTE_TARGET=x86_64-apple-darwin bash scripts/package.sh
 Pushing a `v*` tag runs the Release workflow: it builds and packages Linux x64, Windows x64 and macOS arm64/x64, attests build provenance for each archive/checksum, verifies every SHA-256 checksum, generates a CycloneDX 1.5 SBOM (`mote-v<version>-sbom.cdx.json`) from `cargo metadata` and includes it in `SHA256SUMS`, writes and attests the combined `SHA256SUMS` asset and attests the SBOM, runs `scripts/verify-release.js` (SHA256SUMS + sidecar checksums, SBOM validation, `gh attestation verify` for all four archives, `.sha256` sidecars, SBOM and `SHA256SUMS`, rejects unexpected unverified files, and runs extraction/smoke checks including Linux `mote --version`; Windows `package.ps1` also extracts and runs `mote.exe --version`, and macOS packaging extracts/runs the host-architecture `mote --version` before upload), and publishes the archives, SBOM and checksums as GitHub Release assets. Verify downloaded assets with `sha256sum -c SHA256SUMS` and/or:
 
 ```sh
-gh release download v0.3.21 -R Yoimiya-Naganohara/mote -D release-artifacts
-node scripts/verify-release.js release-artifacts --version v0.3.21
+gh release download v0.3.22 -R Yoimiya-Naganohara/mote -D release-artifacts
+node scripts/verify-release.js release-artifacts --version v0.3.22
 ```
 
 ```sh
-gh attestation verify mote-v0.3.21-x86_64-unknown-linux-gnu.tar.gz -R Yoimiya-Naganohara/mote
-gh attestation verify mote-v0.3.21-sbom.cdx.json -R Yoimiya-Naganohara/mote
+gh attestation verify mote-v0.3.22-x86_64-unknown-linux-gnu.tar.gz -R Yoimiya-Naganohara/mote
+gh attestation verify mote-v0.3.22-sbom.cdx.json -R Yoimiya-Naganohara/mote
 ```
 
 Install a published release binary into `<home>/bin` (`~/.mote/bin`), verifying the release SHA-256 automatically:
 
 ```sh
 node scripts/install.js                                       # latest GitHub release
-node scripts/install.js --version v0.3.21                     # specific tag
-node scripts/install.js --version v0.3.21 --verify-attestation # require gh attestation verify
+node scripts/install.js --version v0.3.22                     # specific tag
+node scripts/install.js --version v0.3.22 --verify-attestation # require gh attestation verify
 node scripts/install.js --sbom-dir ./sbom --verify-attestation # also download + verify SBOM
 node scripts/install.js --dir ./bin --force                   # custom directory / overwrite
 ```

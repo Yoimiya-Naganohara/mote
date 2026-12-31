@@ -253,11 +253,12 @@ cargo clippy --all-targets -- -D warnings
 cargo fmt -- --check
 ```
 
-Dependency vulnerability audit (also run by CI):
+Dependency supply-chain checks (also run by CI):
 
 ```sh
-cargo install cargo-audit --locked
+cargo install cargo-audit cargo-deny --locked
 cargo audit
+cargo deny check licenses sources   # policy in deny.toml
 ```
 
 Benchmark local `serve` throughput and tool overhead (requires release build and Node):

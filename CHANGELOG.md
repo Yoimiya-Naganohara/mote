@@ -3,7 +3,7 @@
 ## Unreleased
 
 ### Security
-- CI adds a `cargo audit` dependency vulnerability job using pinned actions; README documents local `cargo audit` usage.
+- CI adds `cargo audit` and `cargo deny check licenses sources` supply-chain jobs using pinned actions; `deny.toml` defines the crate license/source allowlist and README documents local usage.
 
 ## 0.3.3 — 2026-12-31
 

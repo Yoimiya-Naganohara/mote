@@ -41,3 +41,13 @@ jobs:
         with:
           tool: cargo-audit
       - run: cargo audit
+
+  deny:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - uses: taiki-e/install-action@a5555942451dce489a7e81d0032e07bc4b507be4 # cargo-deny
+        with:
+          tool: cargo-deny
+      - run: cargo deny check licenses sources

@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+### Security
+- Add a scheduled weekly Security workflow (Monday 06:00 UTC plus `workflow_dispatch`) running `cargo audit`, `cargo deny check licenses sources`, and the workflow policy test with pinned actions, explicit permissions and job timeouts.
+
 ## 0.3.7 — 2026-12-31
 
 ### Security

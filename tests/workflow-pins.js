@@ -136,6 +136,30 @@ for (const ecosystem of ['cargo', 'github-actions']) {
   }
 }
 
+const securityPath = path.join(workflowDir, 'security.yml');
+if (!fs.existsSync(securityPath)) {
+  throw new Error('.github/workflows/security.yml is missing');
+}
+const security = fs.readFileSync(securityPath, 'utf8').replace(/\r\n/g, '\n');
+if (!/^\s*schedule:\s*$/m.test(security)) {
+  throw new Error('security workflow must define a schedule trigger');
+}
+if (!/cron:\s*['"]?\d+\s+\d+\s+\*\s+\*\s+[0-7]['"]?/m.test(security)) {
+  throw new Error('security workflow must define a weekly cron schedule');
+}
+if (!/^\s+workflow_dispatch:\s*$/m.test(security)) {
+  throw new Error('security workflow must support workflow_dispatch');
+}
+for (const required of [
+  'cargo audit',
+  'cargo deny check licenses sources',
+  'node tests/workflow-pins.js',
+]) {
+  if (!security.includes(required)) {
+    throw new Error(`security workflow is missing command: ${required}`);
+  }
+}
+
 if (pinned === 0) throw new Error('no pinned actions found');
 if (jobs === 0) throw new Error('no jobs found');
 console.log(

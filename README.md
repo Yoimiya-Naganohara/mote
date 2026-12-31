@@ -79,6 +79,8 @@ Instead of HTTP, configure `provider_process` (command + optional `args`, `env`,
 
 `arguments` may be a JSON object or a JSON string. `{"type":"error","message":"..."}` or a nonzero exit returns an error; transient spawn/exit failures retry per `max_retries` before any text is emitted. See `examples/provider-echo.js`. When `provider_process` is set, HTTP `base_url`/`api_key` are ignored; NDJSON stdout lines are parsed as they arrive so `text_delta` streams live, and the child process tree is killed on timeout or protocol errors.
 
+`examples/provider-anthropic.js` is a dependency-free adapter for the Anthropic Messages streaming API. Configure it as `provider_process` with `command: "node"`, `args: ["examples/provider-anthropic.js"]` and env `ANTHROPIC_API_KEY` (or `MOTE_ANTHROPIC_API_KEY`), optional `ANTHROPIC_BASE_URL` (default `https://api.anthropic.com`), `ANTHROPIC_VERSION` (default `2023-06-01`) and `ANTHROPIC_MAX_TOKENS` (default `4096`). It translates OpenAI-style system/user/assistant/tool messages and tool definitions to Anthropic `system`/`messages`/`tools`, streams `text_delta`, buffers `tool_use` input JSON into `tool_call` events, and maps tool results back for multi-turn tool use.
+
 Provider retries transient failures (connection errors, timeouts, HTTP 429/5xx) with exponential backoff, only before any text was streamed. `max_context_messages` (default `0` = unlimited) trims the API view to recent messages without dropping an orphan tool result; stored sessions keep the full transcript.
 
 Environment API keys are trimmed of surrounding whitespace and quotes (PowerShell env files sometimes include quotes).
@@ -201,7 +203,7 @@ Contract:
 
 When one assistant turn emits multiple tool calls, independent calls run concurrently and their results are stored and emitted in the original call order. Batches containing `tool_find` stay sequential so lazy tool activation remains deterministic.
 
-Examples in `examples/`: `echo.tool.json` + `echo.js` (basic contract), `echo-worker.tool.json` + `echo-worker.js` (persistent worker contract), `memory.tool.json` + `memory.js` (a small JSON-file long-term memory extension, no core changes), `devtools/` (`read_file`, `write_file`, `sh` backed by `devtools.js`), `subagent/` (`subagent.tool.json` + `subagent.js`: run a child `mote run` turn in an isolated session), `http-bridge.js` (local HTTP/SSE adapter around `mote serve`), `serve-client.js` + `.d.ts` (Node SDK example), and `packages/hello/` (versioned extension package example).
+Examples in `examples/`: `echo.tool.json` + `echo.js` (basic contract), `echo-worker.tool.json` + `echo-worker.js` (persistent worker contract), `memory.tool.json` + `memory.js` (a small JSON-file long-term memory extension, no core changes), `devtools/` (`read_file`, `write_file`, `sh` backed by `devtools.js`), `subagent/` (`subagent.tool.json` + `subagent.js`: run a child `mote run` turn in an isolated session), `provider-echo.js` + `provider-anthropic.js` (external provider process examples), `http-bridge.js` (local HTTP/SSE adapter around `mote serve`), `serve-client.js` + `.d.ts` (Node SDK example), and `packages/hello/` (versioned extension package example).
 
 ### External sub-agents
 

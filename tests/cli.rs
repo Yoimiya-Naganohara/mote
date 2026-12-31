@@ -641,6 +641,25 @@ fn subagent_example_delegates_and_limits_recursion() {
 }
 
 #[test]
+fn anthropic_provider_adapter_works_end_to_end() {
+    if !node_available() {
+        return;
+    }
+    let script = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("provider-anthropic.js");
+    let status = Command::new("node")
+        .arg(&script)
+        .env("MOTE_BIN", env!("CARGO_BIN_EXE_mote"))
+        .status()
+        .expect("run Anthropic provider adapter test");
+    assert!(
+        status.success(),
+        "Anthropic provider adapter test failed: {status:?}"
+    );
+}
+
+#[test]
 fn extension_installer_works() {
     if !node_available() {
         return;

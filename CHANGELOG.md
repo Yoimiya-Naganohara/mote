@@ -6,6 +6,7 @@
 - Release packaging scripts (`scripts/package.sh` / `package.ps1`) and tag-triggered release workflow publishing verified archives as GitHub Release assets; CI benchmark `--check` gate and line coverage threshold.
 - Versioned extension package example (`examples/packages/hello/`) and local installer (`scripts/install-extension.js`: install/list/remove with upgrade/path-safety checks).
 - External sub-agent example (`examples/subagent/`): delegates a task to a child `mote run` session with timeout, cwd and recursion-depth limits, no core changes.
+- Anthropic Messages API provider adapter example (`examples/provider-anthropic.js`): external provider process translating messages/tools/tool results and streaming NDJSON events, covered by a mock-server end-to-end test.
 - Opt-in `progress_stderr: true` on one-shot tool manifests streams stderr lines as tool progress events.
 - `job` tool `follow` operation streams new log lines as tool progress while waiting for a background job.
 - MCP servers now receive the same sanitized environment as tools/hooks (`env` + allowed non-secret inherited vars, optional `inherit_env` allowlist).

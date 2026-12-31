@@ -290,17 +290,33 @@ function main() {
   const artifacts = expectedArtifacts(version);
   const sbomName = `mote-v${version}-sbom.cdx.json`;
   const expectedNames = [...artifacts.map((artifact) => artifact.name), sbomName];
+  const sidecarNames = artifacts.map((artifact) => `${artifact.name}.sha256`);
+  const attestedFiles = [
+    ...artifacts.map((artifact) => artifact.name),
+    ...sidecarNames,
+    sbomName,
+    'SHA256SUMS',
+  ];
+  const allowedFiles = new Set(attestedFiles);
+  const unexpected = fs
+    .readdirSync(dir, { withFileTypes: true })
+    .map((entry) => entry.name)
+    .filter((name) => !allowedFiles.has(name))
+    .sort();
+  if (unexpected.length > 0) {
+    throw new Error(`unexpected unverified release file(s): ${unexpected.join(', ')}`);
+  }
   for (const name of expectedNames) {
     if (!sums.has(name)) throw new Error(`SHA256SUMS is missing ${name}`);
   }
   verifyChecksums(dir, sums);
-  for (const artifact of artifacts) {
-    const sidecar = `${artifact.name}.sha256`;
+  for (const sidecar of sidecarNames) {
+    const artifactName = sidecar.slice(0, -'.sha256'.length);
     const sidecarPath = path.join(dir, sidecar);
     requireFile(sidecarPath, 'archive checksum sidecar');
     const sidecarHash = (fs.readFileSync(sidecarPath, 'utf8').trim().split(/\s+/)[0] || '').toLowerCase();
-    if (sidecarHash !== sums.get(artifact.name)) {
-      throw new Error(`sidecar checksum mismatch for ${artifact.name}`);
+    if (sidecarHash !== sums.get(artifactName)) {
+      throw new Error(`sidecar checksum mismatch for ${artifactName}`);
     }
   }
 
@@ -318,7 +334,7 @@ function main() {
     throw new Error(`invalid SBOM: ${sbomName}`);
   }
 
-  for (const name of expectedNames) {
+  for (const name of attestedFiles) {
     verifyAttestation(path.join(dir, name), options.repo, name);
   }
   runSmoke(dir, version, artifacts);
@@ -327,7 +343,7 @@ function main() {
       ok: true,
       version,
       checksums: expectedNames.length,
-      attestations: expectedNames.length,
+      attestations: attestedFiles.length,
       smoke: true,
     }),
   );

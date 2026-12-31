@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.12 — 2026-12-31
+
+### Security
+- `scripts/verify-release.js` now verifies `gh attestation verify` for `SHA256SUMS` and archive `.sha256` sidecars in addition to all four archives and the SBOM, and rejects unexpected unverified extra files in the release artifact directory; mock tests cover extra-file rejection and the expanded attestation set.
+
 ## 0.3.11 — 2026-12-31
 
 ### Security

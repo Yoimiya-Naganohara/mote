@@ -151,6 +151,11 @@ try {
     ].join('\n'),
   );
 
+  const sidecarNames = expectedNames
+    .filter((name) => name !== sbomName)
+    .map((name) => `${name}.sha256`);
+  const expectedAttested = [...expectedNames, ...sidecarNames, 'SHA256SUMS'];
+
   const ghLog = path.join(tmp, 'gh.log');
   const success = spawnSync(
     process.execPath,
@@ -166,7 +171,7 @@ try {
   assert(summary.ok === true, `bad summary: ${success.stdout}`);
   assert(summary.version === version, `bad version: ${summary.version}`);
   assert(summary.checksums === 5, `bad checksum count: ${summary.checksums}`);
-  assert(summary.attestations === 5, `bad attestation count: ${summary.attestations}`);
+  assert(summary.attestations === expectedAttested.length, `bad attestation count: ${summary.attestations}`);
   assert(summary.smoke === true, 'smoke flag missing');
 
   const calls = fs
@@ -174,10 +179,10 @@ try {
     .trim()
     .split(/\r?\n/)
     .map((line) => JSON.parse(line));
-  assert(calls.length === 5, `expected 5 gh calls, got ${calls.length}`);
+  assert(calls.length === expectedAttested.length, `expected ${expectedAttested.length} gh calls, got ${calls.length}`);
   const calledFiles = calls.map((args) => path.basename(args[2])).sort();
   assert(
-    JSON.stringify(calledFiles) === JSON.stringify([...expectedNames].sort()),
+    JSON.stringify(calledFiles) === JSON.stringify([...expectedAttested].sort()),
     `gh verify file list mismatch: ${JSON.stringify(calledFiles)}`,
   );
   for (const args of calls) {
@@ -193,6 +198,24 @@ try {
       `bad gh flags: ${JSON.stringify(args)}`,
     );
   }
+
+  const extraDir = path.join(tmp, 'extra');
+  fs.cpSync(artifactsDir, extraDir, { recursive: true });
+  fs.writeFileSync(path.join(extraDir, 'UNVERIFIED.txt'), 'unexpected file\n');
+  const extra = spawnSync(
+    process.execPath,
+    [verifier, extraDir, '--version', version, '--repo', 'test/repo'],
+    {
+      cwd: repo,
+      encoding: 'utf8',
+      env: { ...process.env, MOTE_GH_BIN: fakeGh },
+    },
+  );
+  assert(extra.status !== 0, 'unexpected extra release file should fail verification');
+  assert(
+    extra.stderr.includes('unexpected unverified release file'),
+    `bad extra-file error: ${extra.stderr}`,
+  );
 
   const tamperedDir = path.join(tmp, 'tampered');
   fs.cpSync(artifactsDir, tamperedDir, { recursive: true });

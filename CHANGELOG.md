@@ -5,6 +5,7 @@
 - Opt-in `progress_stderr: true` on one-shot tool manifests streams stderr lines as tool progress events.
 - `job` tool `follow` operation streams new log lines as tool progress while waiting for a background job.
 - MCP servers now receive the same sanitized environment as tools/hooks (`env` + allowed non-secret inherited vars, optional `inherit_env` allowlist).
+- On Unix, job runner metadata/records/logs are written `0600` and job directories `0700`.
 
 ## 0.2.0 — 2026-12-31
 

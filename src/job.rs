@@ -120,12 +120,31 @@ fn write_json_atomic<T: Serialize>(file: &Path, value: &T) -> std::io::Result<()
     let text = serde_json::to_string_pretty(value)
         .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
     fs::write(&temp, text)?;
+    restrict_file(&temp);
     if fs::rename(&temp, file).is_err() {
         let _ = fs::remove_file(file);
         fs::rename(&temp, file)?;
     }
     Ok(())
 }
+
+#[cfg(unix)]
+fn restrict_file(path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+}
+
+#[cfg(not(unix))]
+fn restrict_file(_path: &Path) {}
+
+#[cfg(unix)]
+fn restrict_dir(path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o700));
+}
+
+#[cfg(not(unix))]
+fn restrict_dir(_path: &Path) {}
 
 fn runner_file(dir: &Path) -> PathBuf {
     dir.join("runner.json")
@@ -755,6 +774,9 @@ fn load_jobs(state: &Shared) {
     let dir = lock(state).dir.clone();
     let _ = fs::create_dir_all(records_dir(&dir));
     let _ = fs::create_dir_all(logs_dir(&dir));
+    restrict_dir(&dir);
+    restrict_dir(&records_dir(&dir));
+    restrict_dir(&logs_dir(&dir));
     let Ok(entries) = fs::read_dir(records_dir(&dir)) else {
         return;
     };
@@ -1037,10 +1059,18 @@ fn start_job(shared: &Shared, request: &Value) -> Value {
     if let Err(error) = fs::create_dir_all(logs_dir(&dir)) {
         return error_response(format!("create logs dir: {error}"));
     }
-    let log_file = match OpenOptions::new().create(true).append(true).open(&log) {
+    let mut log_options = OpenOptions::new();
+    log_options.create(true).append(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        log_options.mode(0o600);
+    }
+    let log_file = match log_options.open(&log) {
         Ok(file) => file,
         Err(error) => return error_response(format!("open log: {error}")),
     };
+    restrict_file(&log);
     let error_log = match log_file.try_clone() {
         Ok(file) => file,
         Err(error) => return error_response(format!("clone log handle: {error}")),

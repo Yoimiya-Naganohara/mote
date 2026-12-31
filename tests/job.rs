@@ -116,6 +116,22 @@ fn background_jobs_start_log_time_out_cancel_and_scope_sessions() {
     );
     assert_eq!(started["ok"], true, "{started}");
     assert_eq!(started["job"]["session"], "s1");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(home.join("jobs").join("runner.json"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600);
+        let dir_mode = fs::metadata(home.join("jobs"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(dir_mode, 0o700);
+    }
     let hello_id = started["job"]["id"].as_str().expect("job id").to_owned();
     let waited = call(
         &home,
@@ -134,6 +150,13 @@ fn background_jobs_start_log_time_out_cancel_and_scope_sessions() {
     );
     assert_eq!(logs["ok"], true);
     assert!(logs["log"].as_str().unwrap_or_default().contains("hello"));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let log_path = logs["job"]["log_path"].as_str().expect("log path");
+        let mode = fs::metadata(log_path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+    }
 
     let timed = call(
         &home,

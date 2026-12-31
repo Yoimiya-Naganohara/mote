@@ -27,6 +27,20 @@ jobs:
           toolchain: 1.101.0
       - name: Verify release tag matches metadata
         run: node scripts/verify-release-tag.js "$GITHUB_REF_NAME"
+      - uses: taiki-e/install-action@a5555942451dce489a7e81d0032e07bc4b507be4 # cargo-audit
+        with:
+          tool: cargo-audit@0.23.0
+          checksum: true
+          fallback: none
+      - name: Audit dependencies
+        run: cargo audit
+      - uses: taiki-e/install-action@a5555942451dce489a7e81d0032e07bc4b507be4 # cargo-deny
+        with:
+          tool: cargo-deny@0.22.3
+          checksum: true
+          fallback: none
+      - name: Check dependency policy
+        run: cargo deny --locked check all
       - name: Install pinned cargo-machete
         run: bash scripts/install-cargo-machete.sh
       - name: Check unused dependencies

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.40 — 2027-01-01
+
+### Security
+- Extend the Release `verify-version` pre-gate with pinned `cargo-audit` v0.23.0 and `cargo-deny` v0.22.3 (checksum-verified `taiki-e/install-action`, `fallback: none`), running `cargo audit` and `cargo deny --locked check all` before tag metadata, dependency and API checks; workflow policy tests enforce all gate commands so `package` cannot start unless they pass.
+
 ## 0.3.39 — 2027-01-01
 
 ### Security

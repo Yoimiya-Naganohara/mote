@@ -122,7 +122,7 @@ mote job '{"operation":"start","command":"echo hi"}'
 
 `hello` (or `ping`) returns protocol metadata:
 ```json
-{"type":"hello","id":1,"protocol":1,"version":"0.3.39","capabilities":["send","hello","cancel","list_sessions","list_tools","inspect","rename","delete","export","mount","unmount","reload"]}
+{"type":"hello","id":1,"protocol":1,"version":"0.3.40","capabilities":["send","hello","cancel","list_sessions","list_tools","inspect","rename","delete","export","mount","unmount","reload"]}
 ```
 
 For `send`, events are `text_delta`, `tool_call`, `tool_progress`, `tool_result`, then `done` or `error`, each carrying the request `id` and `session`. `cancel` matches an in-flight or queued send by `target` (the send request's `id`) and/or `session`; it replies with `{"type":"cancelled","id":...,"count":N}` and the aborted send ends with an `error` whose `message` is `"cancelled"` and `cancelled: true`. Cancellation is cooperative: provider streams check between chunks, process/persistent/MCP tools terminate, and a transcript interrupted mid-tool still records cancelled tool results so the next turn stays valid.
@@ -302,7 +302,7 @@ A scheduled `Security` workflow (`.github/workflows/security.yml`, Mondays 06:00
 
 `deny.toml` pins full Cargo policy: advisory DB URL with an empty ignore list, duplicate-version and wildcard bans denied, an explicit license allowlist, and crates.io-only source allowlisting; `tests/workflow-pins.js` enforces the `cargo deny --locked check all` command and pinned configuration. The same policy test statically validates `Cargo.lock` version 4, the single root package version, and every external package's crates.io source and SHA-256 checksum.
 
-CI and Security `deny` jobs also run pinned `cargo-machete` v0.10.1 installed by checksum-verified `scripts/install-cargo-machete.sh` (`cargo machete --skip-target-dir`) to reject unused dependencies, and pinned `cargo-semver-checks` v0.52.0 installed by checksum-verified `scripts/install-cargo-semver-checks.sh`; `scripts/check-semver.sh` fetches full history and compares the API against the previous release tag when HEAD is tagged (otherwise the latest reachable tag). The Release `verify-version` pre-gate runs the same `cargo-machete` and `cargo-semver-checks` checks before `package` can start. Workflow policy tests enforce installer pins/hashes, baseline logic, full-history checkout and commands.
+CI and Security `deny` jobs also run pinned `cargo-machete` v0.10.1 installed by checksum-verified `scripts/install-cargo-machete.sh` (`cargo machete --skip-target-dir`) to reject unused dependencies, and pinned `cargo-semver-checks` v0.52.0 installed by checksum-verified `scripts/install-cargo-semver-checks.sh`; `scripts/check-semver.sh` fetches full history and compares the API against the previous release tag when HEAD is tagged (otherwise the latest reachable tag). The Release `verify-version` pre-gate runs the same `cargo-machete` and `cargo-semver-checks` checks plus pinned `cargo-audit` v0.23.0 and `cargo-deny` v0.22.3 (`cargo audit`, `cargo deny --locked check all`) before `package` can start. Workflow policy tests enforce installer pins/hashes, baseline logic, full-history checkout and commands.
 
 The CI workflow also supports manual `workflow_dispatch` runs in addition to push/PR triggers.
 
@@ -332,24 +332,24 @@ pwsh scripts/package.ps1       # Windows
 MOTE_TARGET=x86_64-apple-darwin bash scripts/package.sh
 ```
 
-Pushing a `v*` tag runs the Release workflow: an early `verify-version` job runs `scripts/verify-release-tag.js`, pinned `cargo-machete` and pinned `cargo-semver-checks` (with full git history and Rust 1.101.0) and blocks packaging unless the tag matches `Cargo.toml`, `Cargo.lock` and `CHANGELOG.md`, dependencies are all used and the API is SemVer-compatible; then it builds and packages Linux x64, Windows x64 and macOS arm64/x64, attests build provenance for each archive/checksum, verifies every SHA-256 checksum, generates a CycloneDX 1.5 SBOM (`mote-v<version>-sbom.cdx.json`) from `cargo metadata` and includes it in `SHA256SUMS`, writes and attests the combined `SHA256SUMS` asset and attests the SBOM, runs `scripts/verify-release.js` (SHA256SUMS + sidecar checksums, SBOM validation, `gh attestation verify` for all four archives, `.sha256` sidecars, SBOM and `SHA256SUMS`, rejects unexpected unverified files, and runs extraction/smoke checks including Linux `mote --version`; Windows `package.ps1` also extracts and runs `mote.exe --version`, and macOS packaging extracts/runs the host-architecture `mote --version` before upload), and publishes the archives, SBOM and checksums as GitHub Release assets. Verify downloaded assets with `sha256sum -c SHA256SUMS` and/or:
+Pushing a `v*` tag runs the Release workflow: an early `verify-version` job runs `scripts/verify-release-tag.js`, pinned `cargo-audit`, pinned `cargo-deny` (`cargo deny --locked check all`), pinned `cargo-machete` and pinned `cargo-semver-checks` (with full git history and Rust 1.101.0) and blocks packaging unless the tag matches `Cargo.toml`, `Cargo.lock` and `CHANGELOG.md`, the dependency audit/policy passes, dependencies are all used and the API is SemVer-compatible; then it builds and packages Linux x64, Windows x64 and macOS arm64/x64, attests build provenance for each archive/checksum, verifies every SHA-256 checksum, generates a CycloneDX 1.5 SBOM (`mote-v<version>-sbom.cdx.json`) from `cargo metadata` and includes it in `SHA256SUMS`, writes and attests the combined `SHA256SUMS` asset and attests the SBOM, runs `scripts/verify-release.js` (SHA256SUMS + sidecar checksums, SBOM validation, `gh attestation verify` for all four archives, `.sha256` sidecars, SBOM and `SHA256SUMS`, rejects unexpected unverified files, and runs extraction/smoke checks including Linux `mote --version`; Windows `package.ps1` also extracts and runs `mote.exe --version`, and macOS packaging extracts/runs the host-architecture `mote --version` before upload), and publishes the archives, SBOM and checksums as GitHub Release assets. Verify downloaded assets with `sha256sum -c SHA256SUMS` and/or:
 
 ```sh
-gh release download v0.3.39 -R Yoimiya-Naganohara/mote -D release-artifacts
-node scripts/verify-release.js release-artifacts --version v0.3.39
+gh release download v0.3.40 -R Yoimiya-Naganohara/mote -D release-artifacts
+node scripts/verify-release.js release-artifacts --version v0.3.40
 ```
 
 ```sh
-gh attestation verify mote-v0.3.39-x86_64-unknown-linux-gnu.tar.gz -R Yoimiya-Naganohara/mote
-gh attestation verify mote-v0.3.39-sbom.cdx.json -R Yoimiya-Naganohara/mote
+gh attestation verify mote-v0.3.40-x86_64-unknown-linux-gnu.tar.gz -R Yoimiya-Naganohara/mote
+gh attestation verify mote-v0.3.40-sbom.cdx.json -R Yoimiya-Naganohara/mote
 ```
 
 Install a published release binary into `<home>/bin` (`~/.mote/bin`), verifying the release SHA-256 automatically:
 
 ```sh
 node scripts/install.js                                       # latest GitHub release
-node scripts/install.js --version v0.3.39                     # specific tag
-node scripts/install.js --version v0.3.39 --verify-attestation # require gh attestation verify
+node scripts/install.js --version v0.3.40                     # specific tag
+node scripts/install.js --version v0.3.40 --verify-attestation # require gh attestation verify
 node scripts/install.js --sbom-dir ./sbom --verify-attestation # also download + verify SBOM
 node scripts/install.js --dir ./bin --force                   # custom directory / overwrite
 ```

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.26 — 2026-12-31
+
+### Security
+- Enforce `--locked` Cargo.lock usage on build/test/clippy/coverage/deny/packaging/SBOM-metadata commands in CI, Security, Release packaging and preflight; workflow policy tests reject unlocked lock-resolving Cargo invocations and verify scripts use locked commands.
+
 ## 0.3.25 — 2026-12-31
 
 ### Security

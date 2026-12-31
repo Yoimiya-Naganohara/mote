@@ -626,6 +626,9 @@ for (const required of [
   'tests/signing-macos.sh',
   'node scripts/preflight.js --skip-build',
   'node scripts/verify-reproducible.js',
+  'cargo build --release --locked',
+  'cargo llvm-cov --locked --summary-only --fail-under-lines 50',
+  'cargo deny check --locked licenses sources',
   'tool: shellcheck',
   'bash scripts/install-actionlint.sh',
   'run: actionlint',
@@ -759,13 +762,57 @@ if (!/^\s+workflow_dispatch:\s*$/m.test(security)) {
 }
 for (const required of [
   'cargo audit',
-  'cargo deny check licenses sources',
+  'cargo deny check --locked licenses sources',
   'node tests/workflow-pins.js',
   'bash scripts/install-gitleaks.sh',
   'gitleaks git --redact --no-banner --exit-code 1 .',
 ]) {
   if (!security.includes(required)) {
     throw new Error(`security workflow is missing command: ${required}`);
+  }
+}
+
+// cargo fmt and cargo audit do not accept --locked and never modify Cargo.lock.
+const lockedCargoSubcommands = ['build', 'test', 'clippy', 'llvm-cov', 'deny', 'metadata'];
+const lockedCargoPattern = new RegExp(
+  `\\bcargo\\s+(?:${lockedCargoSubcommands.join('|')})\\b`,
+);
+for (const file of files) {
+  const lines = fs.readFileSync(path.join(workflowDir, file), 'utf8').split(/\r?\n/);
+  lines.forEach((line, index) => {
+    if (lockedCargoPattern.test(line) && !line.includes('--locked')) {
+      throw new Error(`${file}:${index + 1}: Cargo command must use --locked: ${line.trim()}`);
+    }
+  });
+}
+const lockedScriptChecks = {
+  'scripts/package.sh': [
+    'cargo build --release --locked',
+    'cargo build --release --locked --target "$target"',
+  ],
+  'scripts/package.ps1': [
+    'cargo build --release --locked',
+    'cargo build --release --locked --target $target',
+  ],
+  'scripts/preflight.js': [
+    "'cargo clippy --locked --all-targets -- -D warnings'",
+    "args: ['clippy', '--locked', '--all-targets', '--', '-D', 'warnings']",
+    "'cargo test --locked'",
+    "args: ['test', '--locked']",
+    "'cargo build --release --locked'",
+    "args: ['build', '--release', '--locked']",
+  ],
+  'scripts/verify-reproducible.js': ["'build', '--release', '--locked'"],
+  'scripts/generate-sbom.js': ["'metadata', '--format-version', '1', '--locked'"],
+};
+for (const [relativePath, required] of Object.entries(lockedScriptChecks)) {
+  const scriptPath = path.join(repo, relativePath);
+  if (!fs.existsSync(scriptPath)) throw new Error(`${relativePath} is missing`);
+  const script = fs.readFileSync(scriptPath, 'utf8');
+  for (const expected of required) {
+    if (!script.includes(expected)) {
+      throw new Error(`${relativePath} must use locked Cargo command: ${expected}`);
+    }
   }
 }
 

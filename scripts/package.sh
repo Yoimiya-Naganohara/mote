@@ -20,10 +20,10 @@ target_dir="${CARGO_TARGET_DIR:-target}"
 host="$(rustc -vV | awk '/^host:/{print $2}')"
 target="${MOTE_TARGET:-$host}"
 if [ "$target" = "$host" ]; then
-  cargo build --release
+  cargo build --release --locked
   bin="$target_dir/release/mote"
 else
-  cargo build --release --target "$target"
+  cargo build --release --locked --target "$target"
   bin="$target_dir/$target/release/mote"
 fi
 dist="dist"

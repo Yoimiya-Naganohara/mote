@@ -15,7 +15,7 @@ No UI, daemon, vector database, permission system, or graph runtime is built in.
 ## Build & run
 
 ```sh
-cargo build --release
+cargo build --release --locked
 ./target/release/mote --help
 ```
 
@@ -119,7 +119,7 @@ mote job '{"operation":"start","command":"echo hi"}'
 
 `hello` (or `ping`) returns protocol metadata:
 ```json
-{"type":"hello","id":1,"protocol":1,"version":"0.3.25","capabilities":["send","hello","cancel","list_sessions","list_tools","inspect","rename","delete","export","mount","unmount","reload"]}
+{"type":"hello","id":1,"protocol":1,"version":"0.3.26","capabilities":["send","hello","cancel","list_sessions","list_tools","inspect","rename","delete","export","mount","unmount","reload"]}
 ```
 
 For `send`, events are `text_delta`, `tool_call`, `tool_progress`, `tool_result`, then `done` or `error`, each carrying the request `id` and `session`. `cancel` matches an in-flight or queued send by `target` (the send request's `id`) and/or `session`; it replies with `{"type":"cancelled","id":...,"count":N}` and the aborted send ends with an `error` whose `message` is `"cancelled"` and `cancelled: true`. Cancellation is cooperative: provider streams check between chunks, process/persistent/MCP tools terminate, and a transcript interrupted mid-tool still records cancelled tool results so the next turn stays valid.
@@ -248,10 +248,12 @@ State lives in `<home>/jobs/jobs/*.json`; logs in `<home>/jobs/logs/*.log`. On W
 ## Tests
 
 ```sh
-cargo test
-cargo clippy --all-targets -- -D warnings
+cargo test --locked
+cargo clippy --locked --all-targets -- -D warnings
 cargo fmt -- --check
 ```
+
+Cargo build/test/clippy, coverage, packaging, SBOM metadata and preflight commands use `--locked` so the committed `Cargo.lock` must remain unchanged; `cargo fmt` and `cargo audit` do not accept `--locked` and never modify the lockfile.
 
 Run the unified local pre-release checks (version metadata, fmt, clippy, tests, generated protocol types, workflow policy, release build and binary `--version`):
 
@@ -300,7 +302,7 @@ Dependabot opens weekly grouped update PRs for Cargo dependencies and GitHub Act
 Benchmark local `serve` throughput and tool overhead (requires release build and Node):
 
 ```sh
-cargo build --release
+cargo build --release --locked
 node scripts/bench.js
 node scripts/bench.js 50 --check   # regression gate (MOTE_BENCH_MIN_TPS / MOTE_BENCH_MAX_WORKER_P95_MS)
 ```
@@ -316,21 +318,21 @@ MOTE_TARGET=x86_64-apple-darwin bash scripts/package.sh
 Pushing a `v*` tag runs the Release workflow: it builds and packages Linux x64, Windows x64 and macOS arm64/x64, attests build provenance for each archive/checksum, verifies every SHA-256 checksum, generates a CycloneDX 1.5 SBOM (`mote-v<version>-sbom.cdx.json`) from `cargo metadata` and includes it in `SHA256SUMS`, writes and attests the combined `SHA256SUMS` asset and attests the SBOM, runs `scripts/verify-release.js` (SHA256SUMS + sidecar checksums, SBOM validation, `gh attestation verify` for all four archives, `.sha256` sidecars, SBOM and `SHA256SUMS`, rejects unexpected unverified files, and runs extraction/smoke checks including Linux `mote --version`; Windows `package.ps1` also extracts and runs `mote.exe --version`, and macOS packaging extracts/runs the host-architecture `mote --version` before upload), and publishes the archives, SBOM and checksums as GitHub Release assets. Verify downloaded assets with `sha256sum -c SHA256SUMS` and/or:
 
 ```sh
-gh release download v0.3.25 -R Yoimiya-Naganohara/mote -D release-artifacts
-node scripts/verify-release.js release-artifacts --version v0.3.25
+gh release download v0.3.26 -R Yoimiya-Naganohara/mote -D release-artifacts
+node scripts/verify-release.js release-artifacts --version v0.3.26
 ```
 
 ```sh
-gh attestation verify mote-v0.3.25-x86_64-unknown-linux-gnu.tar.gz -R Yoimiya-Naganohara/mote
-gh attestation verify mote-v0.3.25-sbom.cdx.json -R Yoimiya-Naganohara/mote
+gh attestation verify mote-v0.3.26-x86_64-unknown-linux-gnu.tar.gz -R Yoimiya-Naganohara/mote
+gh attestation verify mote-v0.3.26-sbom.cdx.json -R Yoimiya-Naganohara/mote
 ```
 
 Install a published release binary into `<home>/bin` (`~/.mote/bin`), verifying the release SHA-256 automatically:
 
 ```sh
 node scripts/install.js                                       # latest GitHub release
-node scripts/install.js --version v0.3.25                     # specific tag
-node scripts/install.js --version v0.3.25 --verify-attestation # require gh attestation verify
+node scripts/install.js --version v0.3.26                     # specific tag
+node scripts/install.js --version v0.3.26 --verify-attestation # require gh attestation verify
 node scripts/install.js --sbom-dir ./sbom --verify-attestation # also download + verify SBOM
 node scripts/install.js --dir ./bin --force                   # custom directory / overwrite
 ```

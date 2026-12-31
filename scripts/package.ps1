@@ -10,11 +10,11 @@ $hostLine = (& rustc -vV | Select-String '^host: ').ToString()
 $hostTarget = ($hostLine -split '\s+')[1].Trim()
 $target = if ($env:MOTE_TARGET) { $env:MOTE_TARGET } else { $hostTarget }
 if ($target -ne $hostTarget) {
-  & cargo build --release --target $target
+  & cargo build --release --locked --target $target
 } else {
-  & cargo build --release
+  & cargo build --release --locked
 }
-if ($LASTEXITCODE -ne 0) { throw 'cargo build --release failed' }
+if ($LASTEXITCODE -ne 0) { throw 'cargo build --release --locked failed' }
 
 $onWindows = [System.Environment]::OSVersion.Platform -eq [System.PlatformID]::Win32NT
 $binName = if ($onWindows) { 'mote.exe' } else { 'mote' }

@@ -16,7 +16,7 @@ function usage() {
       'Usage: node scripts/preflight.js [--skip-build] [--list]',
       '',
       'Options:',
-      '  --skip-build  Skip cargo build --release and binary --version check',
+      '  --skip-build  Skip cargo build --release --locked and binary --version check',
       '  --list        Validate metadata and print planned commands as JSON',
       '  --help        Show this help',
     ].join('\n'),
@@ -62,11 +62,11 @@ function planSteps(skipBuild) {
   const steps = [
     { label: 'cargo fmt -- --check', command: 'cargo', args: ['fmt', '--', '--check'] },
     {
-      label: 'cargo clippy --all-targets -- -D warnings',
+      label: 'cargo clippy --locked --all-targets -- -D warnings',
       command: 'cargo',
-      args: ['clippy', '--all-targets', '--', '-D', 'warnings'],
+      args: ['clippy', '--locked', '--all-targets', '--', '-D', 'warnings'],
     },
-    { label: 'cargo test', command: 'cargo', args: ['test'] },
+    { label: 'cargo test --locked', command: 'cargo', args: ['test', '--locked'] },
     {
       label: 'node scripts/generate-protocol-types.js --check',
       command: node,
@@ -80,7 +80,7 @@ function planSteps(skipBuild) {
   ];
   if (!skipBuild) {
     steps.push(
-      { label: 'cargo build --release', command: 'cargo', args: ['build', '--release'] },
+      { label: 'cargo build --release --locked', command: 'cargo', args: ['build', '--release', '--locked'] },
       { label: 'release binary --version', command: null, args: [] },
     );
   }

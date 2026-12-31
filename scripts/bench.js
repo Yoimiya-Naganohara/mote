@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Local benchmark for mote serve + mock provider.
 // Usage: node scripts/bench.js [turns]
-// Requires a built release binary: cargo build --release.
+// Requires a built release binary: cargo build --release --locked.
 
 const http = require('node:http');
 const fs = require('node:fs');
@@ -22,7 +22,7 @@ const turns = Number(args.find((arg) => !arg.startsWith('--')) || 200);
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'mote-bench-'));
 
 if (!fs.existsSync(exe)) {
-  console.error(`release binary not found: ${exe}\nrun: cargo build --release`);
+  console.error(`release binary not found: ${exe}\nrun: cargo build --release --locked`);
   process.exit(1);
 }
 

@@ -21,11 +21,11 @@ if (plan.version !== version) {
 }
 const required = [
   'cargo fmt -- --check',
-  'cargo clippy --all-targets -- -D warnings',
-  'cargo test',
+  'cargo clippy --locked --all-targets -- -D warnings',
+  'cargo test --locked',
   'node scripts/generate-protocol-types.js --check',
   'node tests/workflow-pins.js',
-  'cargo build --release',
+  'cargo build --release --locked',
   'release binary --version',
 ];
 for (const command of required) {
@@ -40,7 +40,7 @@ const quick = spawnSync(process.execPath, [script, '--list', '--skip-build'], {
 if (quick.status !== 0) throw new Error(`preflight --list --skip-build failed: ${quick.stderr}`);
 const quickPlan = JSON.parse(quick.stdout.trim());
 if (
-  quickPlan.commands.includes('cargo build --release') ||
+  quickPlan.commands.includes('cargo build --release --locked') ||
   quickPlan.commands.includes('release binary --version')
 ) {
   throw new Error('--skip-build plan still contains release build steps');

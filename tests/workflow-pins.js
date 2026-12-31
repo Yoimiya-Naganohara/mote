@@ -1,6 +1,6 @@
 // Policy test for .github/workflows:
 // - every external GitHub Action is pinned to an immutable 40-char commit SHA
-// - workflows declare explicit minimal read-only top-level permissions
+// - workflows declare deny-all top-level permissions and only safe triggers
 // - every job has explicit least-privilege permissions and a timeout-minutes in 1..=60
 // - every checkout step disables persisted credentials
 const fs = require('node:fs');
@@ -80,14 +80,17 @@ function parsePermissionBlock(lines, index, label) {
 }
 
 function readTopLevelPermissions(lines, label) {
-  const indexes = [];
+  const inline = [];
+  const blocks = [];
   for (let index = 0; index < lines.length; index += 1) {
-    if (/^permissions:\s*$/.test(lines[index])) indexes.push(index);
+    if (/^permissions:\s*\{\}\s*$/.test(lines[index])) inline.push(index);
+    else if (/^permissions:\s*$/.test(lines[index])) blocks.push(index);
   }
-  if (indexes.length !== 1) {
-    throw new Error(`${label}: expected exactly one top-level permissions block`);
+  if (inline.length + blocks.length !== 1) {
+    throw new Error(`${label}: expected exactly one top-level permissions declaration`);
   }
-  return parsePermissionBlock(lines, indexes[0], label);
+  if (inline.length === 1) return {};
+  return parsePermissionBlock(lines, blocks[0], label);
 }
 
 function readJobPermissions(jobLines, label) {
@@ -107,6 +110,34 @@ function permissionsEqual(actual, expected) {
   if (actualKeys.length !== expectedKeys.length) return false;
   return actualKeys.every((key, index) => key === expectedKeys[index] && actual[key] === expected[key]);
 }
+
+function readTriggers(lines, label) {
+  const indexes = [];
+  for (let index = 0; index < lines.length; index += 1) {
+    if (/^on:\s*$/.test(lines[index])) indexes.push(index);
+  }
+  if (indexes.length !== 1) {
+    throw new Error(`${label}: expected exactly one top-level on block`);
+  }
+  const triggers = [];
+  for (let next = indexes[0] + 1; next < lines.length; next += 1) {
+    const line = lines[next];
+    if (line.trim() === '' || line.trim().startsWith('#')) continue;
+    const indent = line.match(/^(\s*)/)[1].length;
+    if (indent === 0) break;
+    if (indent !== 2) continue;
+    const match = line.match(/^  ([A-Za-z0-9_]+):\s*$/);
+    if (!match) throw new Error(`${label}: unsupported trigger syntax: ${line.trim()}`);
+    triggers.push(match[1]);
+  }
+  if (triggers.length === 0) throw new Error(`${label}: no workflow triggers found`);
+  if (new Set(triggers).size !== triggers.length) {
+    throw new Error(`${label}: duplicate workflow trigger`);
+  }
+  return triggers;
+}
+
+const allowedTriggers = new Set(['push', 'pull_request', 'schedule', 'workflow_dispatch']);
 
 for (const file of files) {
   const full = path.join(workflowDir, file);
@@ -130,8 +161,8 @@ for (const file of files) {
     pinned += 1;
   }
 
-  if (!lines.some((line) => /^permissions:\s*$/.test(line))) {
-    throw new Error(`${file}: missing top-level permissions block`);
+  if (!lines.some((line) => /^permissions:\s*(?:\{\})?\s*$/.test(line))) {
+    throw new Error(`${file}: missing top-level permissions declaration`);
   }
   if (lines.some((line) => /permissions:\s*(?:write-all|read-all)\b/.test(line))) {
     throw new Error(`${file}: broad write-all/read-all permissions are not allowed`);
@@ -372,7 +403,7 @@ for (const key of nodeJobs) {
   }
 }
 
-const expectedTopPermissions = { contents: 'read' };
+const expectedTopPermissions = {};
 const expectedJobPermissions = {
   'ci.yml:test': { contents: 'read' },
   'ci.yml:coverage': { contents: 'read' },
@@ -398,11 +429,17 @@ const checkedPermissionJobs = new Set();
 for (const file of files) {
   const full = path.join(workflowDir, file);
   const text = fs.readFileSync(full, 'utf8').replace(/\r\n/g, '\n');
-  const topPermissions = readTopLevelPermissions(text.split('\n'), file);
+  const lines = text.split('\n');
+  const topPermissions = readTopLevelPermissions(lines, file);
   if (!permissionsEqual(topPermissions, expectedTopPermissions)) {
     throw new Error(
       `${file}: top-level permissions must be ${JSON.stringify(expectedTopPermissions)}, got ${JSON.stringify(topPermissions)}`,
     );
+  }
+  for (const trigger of readTriggers(lines, file)) {
+    if (!allowedTriggers.has(trigger)) {
+      throw new Error(`${file}: workflow trigger ${trigger} is not allowed by policy`);
+    }
   }
   for (const [jobName, jobLines] of readJobs(text)) {
     const key = `${file}:${jobName}`;

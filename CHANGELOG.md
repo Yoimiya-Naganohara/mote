@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.24 — 2026-12-31
+
+### Security
+- Make workflow token permissions deny-by-default: top-level `permissions: {}` in CI, Security, Release and CodeQL workflows while every job retains explicit least-privilege scopes.
+- Restrict workflow triggers to the allowlist `push`, `pull_request`, `schedule`, `workflow_dispatch`; workflow policy tests reject privileged/unsafe triggers such as `pull_request_target` or `workflow_run`.
+
 ## 0.3.23 — 2026-12-31
 
 ### Security

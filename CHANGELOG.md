@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.32 — 2026-12-31
+
+### Security
+- Add an early Release workflow `verify-version` job that runs `scripts/verify-release-tag.js` and blocks packaging unless the pushed `v*` tag matches `Cargo.toml`, `Cargo.lock` and a `CHANGELOG.md` section; workflow policy tests enforce the job, dependency and script checks.
+
 ## 0.3.31 — 2026-12-31
 
 ### Security

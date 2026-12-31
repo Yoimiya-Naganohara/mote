@@ -1,6 +1,6 @@
 [package]
 name = "mote"
-version = "0.3.31"
+version = "0.3.32"
 edition = "2024"
 rust-version = "1.88"
 description = "A small, extensible agent core: JSONL sessions, streaming OpenAI-compatible chat, manifest/process tools"

@@ -374,6 +374,7 @@ const nodeVersion = '26.15.1';
 const setupNodeSha = '8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce';
 const nodeJobs = new Set([
   'ci.yml:test',
+  'release.yml:verify-version',
   'release.yml:package',
   'release.yml:publish',
   'security.yml:policy',
@@ -454,6 +455,7 @@ const expectedJobPermissions = {
   'security.yml:deny': { contents: 'read' },
   'security.yml:policy': { contents: 'read' },
   'security.yml:secret-scan': { contents: 'read' },
+  'release.yml:verify-version': { contents: 'read' },
   'release.yml:package': { attestations: 'write', contents: 'read', 'id-token': 'write' },
   'release.yml:publish': { attestations: 'write', contents: 'write', 'id-token': 'write' },
   'codeql.yml:analyze': {
@@ -633,6 +635,7 @@ if (!fs.existsSync(releasePath)) {
 }
 const release = fs.readFileSync(releasePath, 'utf8').replace(/\r\n/g, '\n');
 for (const required of [
+  'node scripts/verify-release-tag.js "$GITHUB_REF_NAME"',
   'node scripts/generate-sbom.js',
   'release-artifacts/*.cdx.json',
   'Attest SBOM',
@@ -642,6 +645,30 @@ for (const required of [
 ]) {
   if (!release.includes(required)) {
     throw new Error(`release workflow is missing required step content: ${required}`);
+  }
+}
+const releaseJobs = readJobs(release);
+const verifyVersionJob = releaseJobs.get('verify-version');
+if (!verifyVersionJob) throw new Error('release workflow is missing verify-version job');
+if (
+  !verifyVersionJob.join('\n').includes(
+    'node scripts/verify-release-tag.js "$GITHUB_REF_NAME"',
+  )
+) {
+  throw new Error('release verify-version job must run verify-release-tag.js');
+}
+const packageJob = releaseJobs.get('package');
+if (!packageJob || !packageJob.join('\n').includes('needs: verify-version')) {
+  throw new Error('release package job must depend on verify-version');
+}
+const verifyReleaseTagPath = path.join(repo, 'scripts', 'verify-release-tag.js');
+if (!fs.existsSync(verifyReleaseTagPath)) {
+  throw new Error('scripts/verify-release-tag.js is missing');
+}
+const verifyReleaseTagScript = fs.readFileSync(verifyReleaseTagPath, 'utf8');
+for (const required of ['Cargo.toml', 'Cargo.lock', 'CHANGELOG.md', 'GITHUB_REF_NAME', 'RELEASE_TAG_OK']) {
+  if (!verifyReleaseTagScript.includes(required)) {
+    throw new Error(`verify-release-tag.js must check: ${required}`);
   }
 }
 

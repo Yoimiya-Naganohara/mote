@@ -23,8 +23,12 @@ fi
 
 work_dir="$(mktemp -d)"
 keychain_path=""
+original_keychains=()
 cleanup() {
   if [ -n "$keychain_path" ]; then
+    if [ "${#original_keychains[@]}" -gt 0 ]; then
+      security list-keychains -d user -s "${original_keychains[@]}" >/dev/null 2>&1 || true
+    fi
     security delete-keychain "$keychain_path" >/dev/null 2>&1 || true
   fi
   rm -rf "$work_dir"
@@ -36,6 +40,9 @@ if [ -n "${MOTE_MACOS_CERT_P12_BASE64:-}" ]; then
     echo "error: MOTE_MACOS_CERT_PASSWORD and MOTE_MACOS_KEYCHAIN_PASSWORD are required with MOTE_MACOS_CERT_P12_BASE64" >&2
     exit 1
   fi
+  while IFS= read -r line; do
+    original_keychains+=("$(printf '%s' "$line" | sed -e 's/^[[:space:]]*"//' -e 's/"[[:space:]]*$//')")
+  done < <(security list-keychains -d user)
   cert_path="$work_dir/cert.p12"
   printf '%s' "$MOTE_MACOS_CERT_P12_BASE64" | openssl base64 -d -A > "$cert_path"
   keychain_path="$work_dir/signing.keychain-db"
@@ -44,14 +51,16 @@ if [ -n "${MOTE_MACOS_CERT_P12_BASE64:-}" ]; then
   security unlock-keychain -p "$MOTE_MACOS_KEYCHAIN_PASSWORD" "$keychain_path"
   security import "$cert_path" -P "$MOTE_MACOS_CERT_PASSWORD" -A -t cert -f pkcs12 -k "$keychain_path"
   security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$MOTE_MACOS_KEYCHAIN_PASSWORD" "$keychain_path" >/dev/null
+  if [ "${#original_keychains[@]}" -gt 0 ]; then
+    security list-keychains -d user -s "$keychain_path" "${original_keychains[@]}"
+  else
+    security list-keychains -d user -s "$keychain_path"
+  fi
 fi
 
 codesign_args=(--force --options runtime)
 if [ "$no_timestamp" = false ]; then
   codesign_args+=(--timestamp)
-fi
-if [ -n "$keychain_path" ]; then
-  codesign_args+=(--keychain "$keychain_path")
 fi
 codesign_args+=(--sign "$identity" "$binary")
 codesign "${codesign_args[@]}"

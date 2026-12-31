@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.21 — 2026-12-31
+
+### Security
+- Audit workflow token permissions: every job now declares exact least-privilege `permissions` scopes (workflow defaults remain `contents: read`; only release attestation/publish and CodeQL analysis jobs receive narrowly scoped write permissions), and every `actions/checkout` step sets `persist-credentials: false`. Workflow policy tests enforce the exact top-level/job permission map and reject checkouts that persist credentials or receive explicit tokens.
+
 ## 0.3.20 — 2026-12-31
 
 ### Security

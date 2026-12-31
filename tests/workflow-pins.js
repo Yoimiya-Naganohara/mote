@@ -1,7 +1,8 @@
 // Policy test for .github/workflows:
 // - every external GitHub Action is pinned to an immutable 40-char commit SHA
 // - workflows declare explicit minimal read-only top-level permissions
-// - every job has an explicit timeout-minutes in the 1..=60 minute range
+// - every job has explicit least-privilege permissions and a timeout-minutes in 1..=60
+// - every checkout step disables persisted credentials
 const fs = require('node:fs');
 const path = require('node:path');
 
@@ -56,6 +57,55 @@ function readJobs(text) {
     if (currentJob) jobs.get(currentJob).push(line);
   }
   return jobs;
+}
+
+function parsePermissionBlock(lines, index, label) {
+  const baseIndent = lines[index].match(/^(\s*)/)[1].length;
+  const permissions = {};
+  for (let next = index + 1; next < lines.length; next += 1) {
+    const line = lines[next];
+    if (line.trim() === '' || line.trim().startsWith('#')) continue;
+    const indent = line.match(/^(\s*)/)[1].length;
+    if (indent <= baseIndent) break;
+    const match = line.match(/^\s+([a-z][a-z-]*):\s*(read|write|none)\s*$/);
+    if (!match) {
+      throw new Error(`${label}: invalid permissions entry: ${line.trim()}`);
+    }
+    if (Object.hasOwn(permissions, match[1])) {
+      throw new Error(`${label}: duplicate permission ${match[1]}`);
+    }
+    permissions[match[1]] = match[2];
+  }
+  return permissions;
+}
+
+function readTopLevelPermissions(lines, label) {
+  const indexes = [];
+  for (let index = 0; index < lines.length; index += 1) {
+    if (/^permissions:\s*$/.test(lines[index])) indexes.push(index);
+  }
+  if (indexes.length !== 1) {
+    throw new Error(`${label}: expected exactly one top-level permissions block`);
+  }
+  return parsePermissionBlock(lines, indexes[0], label);
+}
+
+function readJobPermissions(jobLines, label) {
+  const indexes = [];
+  for (let index = 0; index < jobLines.length; index += 1) {
+    if (/^    permissions:\s*$/.test(jobLines[index])) indexes.push(index);
+  }
+  if (indexes.length !== 1) {
+    throw new Error(`${label}: expected exactly one job-scoped permissions block`);
+  }
+  return parsePermissionBlock(jobLines, indexes[0], label);
+}
+
+function permissionsEqual(actual, expected) {
+  const actualKeys = Object.keys(actual).sort();
+  const expectedKeys = Object.keys(expected).sort();
+  if (actualKeys.length !== expectedKeys.length) return false;
+  return actualKeys.every((key, index) => key === expectedKeys[index] && actual[key] === expected[key]);
 }
 
 for (const file of files) {
@@ -316,6 +366,81 @@ for (const key of nodeJobs) {
     throw new Error(`no pinned actions/setup-node use found for required job ${key}`);
   }
 }
+
+const expectedTopPermissions = { contents: 'read' };
+const expectedJobPermissions = {
+  'ci.yml:test': { contents: 'read' },
+  'ci.yml:coverage': { contents: 'read' },
+  'ci.yml:audit': { contents: 'read' },
+  'ci.yml:deny': { contents: 'read' },
+  'ci.yml:signing': { contents: 'read' },
+  'ci.yml:lint': { contents: 'read' },
+  'security.yml:audit': { contents: 'read' },
+  'security.yml:deny': { contents: 'read' },
+  'security.yml:policy': { contents: 'read' },
+  'release.yml:package': { attestations: 'write', contents: 'read', 'id-token': 'write' },
+  'release.yml:publish': { attestations: 'write', contents: 'write', 'id-token': 'write' },
+  'codeql.yml:analyze': {
+    actions: 'read',
+    contents: 'read',
+    packages: 'read',
+    'security-events': 'write',
+  },
+};
+const checkedPermissionJobs = new Set();
+for (const file of files) {
+  const full = path.join(workflowDir, file);
+  const text = fs.readFileSync(full, 'utf8').replace(/\r\n/g, '\n');
+  const topPermissions = readTopLevelPermissions(text.split('\n'), file);
+  if (!permissionsEqual(topPermissions, expectedTopPermissions)) {
+    throw new Error(
+      `${file}: top-level permissions must be ${JSON.stringify(expectedTopPermissions)}, got ${JSON.stringify(topPermissions)}`,
+    );
+  }
+  for (const [jobName, jobLines] of readJobs(text)) {
+    const key = `${file}:${jobName}`;
+    const expected = expectedJobPermissions[key];
+    if (!expected) throw new Error(`${file}: unexpected job ${key} in permission policy`);
+    const actual = readJobPermissions(jobLines, key);
+    if (!permissionsEqual(actual, expected)) {
+      throw new Error(
+        `${key}: permissions must be ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`,
+      );
+    }
+    checkedPermissionJobs.add(key);
+  }
+}
+for (const key of Object.keys(expectedJobPermissions)) {
+  if (!checkedPermissionJobs.has(key)) {
+    throw new Error(`missing workflow job ${key} from permission policy`);
+  }
+}
+
+let checkoutUses = 0;
+for (const file of files) {
+  const full = path.join(workflowDir, file);
+  const lines = fs.readFileSync(full, 'utf8').split(/\r?\n/);
+  for (let index = 0; index < lines.length; index += 1) {
+    const match = lines[index].match(
+      /^(\s*)-\s+uses:\s*actions\/checkout@[0-9a-f]{40}\b/,
+    );
+    if (!match) continue;
+    checkoutUses += 1;
+    const blockText = stepBlock(lines, index);
+    const persistMatches = [
+      ...blockText.matchAll(/^\s+persist-credentials:\s*(\S+)\s*$/gm),
+    ];
+    if (persistMatches.length !== 1 || persistMatches[0][1] !== 'false') {
+      throw new Error(
+        `${file}:${index + 1}: actions/checkout must set persist-credentials: false`,
+      );
+    }
+    if (/^\s+token:/m.test(blockText)) {
+      throw new Error(`${file}:${index + 1}: actions/checkout must not receive an explicit token`);
+    }
+  }
+}
+if (checkoutUses === 0) throw new Error('no actions/checkout uses found');
 
 const dependabotPath = path.join(repo, '.github', 'dependabot.yml');
 if (!fs.existsSync(dependabotPath)) {

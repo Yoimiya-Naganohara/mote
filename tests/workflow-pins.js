@@ -458,6 +458,7 @@ const expectedJobPermissions = {
   'release.yml:verify-version': { contents: 'read' },
   'release.yml:package': { attestations: 'write', contents: 'read', 'id-token': 'write' },
   'release.yml:publish': { attestations: 'write', contents: 'write', 'id-token': 'write' },
+  'dependency-review.yml:dependency-review': { contents: 'read' },
   'codeql.yml:analyze': {
     actions: 'read',
     contents: 'read',
@@ -650,16 +651,31 @@ for (const required of [
 const releaseJobs = readJobs(release);
 const verifyVersionJob = releaseJobs.get('verify-version');
 if (!verifyVersionJob) throw new Error('release workflow is missing verify-version job');
+const verifyVersionText = verifyVersionJob.join('\n');
 if (
-  !verifyVersionJob.join('\n').includes(
+  !verifyVersionText.includes(
     'node scripts/verify-release-tag.js "$GITHUB_REF_NAME"',
   )
 ) {
   throw new Error('release verify-version job must run verify-release-tag.js');
 }
 const packageJob = releaseJobs.get('package');
-if (!packageJob || !packageJob.join('\n').includes('needs: verify-version')) {
+if (!packageJob) throw new Error('release workflow is missing package job');
+const packageText = packageJob.join('\n');
+if (!/^\s*needs:\s*(?:\[)?verify-version\b/m.test(packageText)) {
   throw new Error('release package job must depend on verify-version');
+}
+// Failure-path policy: verify-version failure must prevent packaging, with no bypasses.
+for (const [jobName, jobText] of [
+  ['verify-version', verifyVersionText],
+  ['package', packageText],
+]) {
+  if (/^    if:/m.test(jobText) || jobText.includes('continue-on-error')) {
+    throw new Error(`release ${jobName} job must not bypass verify-version gating`);
+  }
+}
+if (verifyVersionText.includes('|| true')) {
+  throw new Error('release verify-version step must not ignore failures');
 }
 const verifyReleaseTagPath = path.join(repo, 'scripts', 'verify-release-tag.js');
 if (!fs.existsSync(verifyReleaseTagPath)) {
@@ -808,6 +824,37 @@ for (const required of [
 ]) {
   if (!codeql.includes(required)) {
     throw new Error(`codeql workflow is missing required content: ${required}`);
+  }
+}
+
+const dependencyReviewPath = path.join(workflowDir, 'dependency-review.yml');
+if (!fs.existsSync(dependencyReviewPath)) {
+  throw new Error('.github/workflows/dependency-review.yml is missing');
+}
+const dependencyReview = fs.readFileSync(dependencyReviewPath, 'utf8').replace(/\r\n/g, '\n');
+const dependencyReviewTriggers = readTriggers(dependencyReview.split('\n'), 'dependency-review.yml');
+if (
+  dependencyReviewTriggers.length !== 1 ||
+  dependencyReviewTriggers[0] !== 'pull_request'
+) {
+  throw new Error('dependency-review workflow must run only on pull_request');
+}
+if (!dependencyReview.includes('branches: [master]')) {
+  throw new Error('dependency-review workflow must target the master branch');
+}
+const dependencyReviewJobs = readJobs(dependencyReview);
+const dependencyReviewJob = dependencyReviewJobs.get('dependency-review');
+if (!dependencyReviewJob) {
+  throw new Error('dependency-review workflow is missing dependency-review job');
+}
+const dependencyReviewJobText = dependencyReviewJob.join('\n');
+for (const required of [
+  'uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec',
+  'fail-on-severity: high',
+  'timeout-minutes: 10',
+]) {
+  if (!dependencyReviewJobText.includes(required)) {
+    throw new Error(`dependency-review workflow is missing required content: ${required}`);
   }
 }
 

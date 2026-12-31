@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.33 — 2026-12-31
+
+### Security
+- Add pinned Dependency Review workflow for pull requests targeting `master`, using `actions/dependency-review-action` v5.0.1 pinned by commit SHA with `fail-on-severity: high`, deny-all top-level permissions, `contents: read` job permissions and an explicit timeout; workflow policy tests enforce the SHA, permissions, event and branch filters.
+- Extend Release failure-path policy tests to require `package` to depend on `verify-version` and reject job-level `if` conditions, `continue-on-error` or `|| true` bypasses that could package when tag verification fails.
+
 ## 0.3.32 — 2026-12-31
 
 ### Security

@@ -11,8 +11,8 @@ if ($LASTEXITCODE -ne 0) { throw 'cargo build --release failed' }
 
 $hostLine = (& rustc -vV | Select-String '^host: ').ToString()
 $target = ($hostLine -split '\s+')[1].Trim()
-$isWindows = [System.Environment]::OSVersion.Platform -eq [System.PlatformID]::Win32NT
-$binName = if ($isWindows) { 'mote.exe' } else { 'mote' }
+$onWindows = [System.Environment]::OSVersion.Platform -eq [System.PlatformID]::Win32NT
+$binName = if ($onWindows) { 'mote.exe' } else { 'mote' }
 $targetDir = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $repo 'target' }
 $bin = Join-Path $targetDir "release\$binName"
 

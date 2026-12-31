@@ -625,6 +625,22 @@ fn serve_client_sdk_works() {
 }
 
 #[test]
+fn subagent_example_delegates_and_limits_recursion() {
+    if !node_available() {
+        return;
+    }
+    let script = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("subagent.js");
+    let status = Command::new("node")
+        .arg(&script)
+        .env("MOTE_BIN", env!("CARGO_BIN_EXE_mote"))
+        .status()
+        .expect("run subagent example test");
+    assert!(status.success(), "subagent example test failed: {status:?}");
+}
+
+#[test]
 fn extension_installer_works() {
     if !node_available() {
         return;

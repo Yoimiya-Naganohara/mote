@@ -194,7 +194,11 @@ Contract:
 
 When one assistant turn emits multiple tool calls, independent calls run concurrently and their results are stored and emitted in the original call order. Batches containing `tool_find` stay sequential so lazy tool activation remains deterministic.
 
-Examples in `examples/`: `echo.tool.json` + `echo.js` (basic contract), `echo-worker.tool.json` + `echo-worker.js` (persistent worker contract), `memory.tool.json` + `memory.js` (a small JSON-file long-term memory extension, no core changes), `devtools/` (`read_file`, `write_file`, `sh` backed by `devtools.js`), `http-bridge.js` (local HTTP/SSE adapter around `mote serve`), `serve-client.js` + `.d.ts` (Node SDK example), and `packages/hello/` (versioned extension package example).
+Examples in `examples/`: `echo.tool.json` + `echo.js` (basic contract), `echo-worker.tool.json` + `echo-worker.js` (persistent worker contract), `memory.tool.json` + `memory.js` (a small JSON-file long-term memory extension, no core changes), `devtools/` (`read_file`, `write_file`, `sh` backed by `devtools.js`), `subagent/` (`subagent.tool.json` + `subagent.js`: run a child `mote run` turn in an isolated session), `http-bridge.js` (local HTTP/SSE adapter around `mote serve`), `serve-client.js` + `.d.ts` (Node SDK example), and `packages/hello/` (versioned extension package example).
+
+### External sub-agents
+
+`examples/subagent/subagent.tool.json` exposes a `subagent` tool backed entirely by `examples/subagent/subagent.js` — no core changes. It runs `mote run --session <child> <prompt>` as a child process, returns the child's final answer, and supports optional `session`, `cwd` and `timeout_ms` arguments. Recursion is capped by `MOTE_SUBAGENT_MAX_DEPTH` (default `2`; `MOTE_SUBAGENT_DEPTH` tracks the current depth), and `MOTE_BIN` can override the `mote` executable path. Child stderr is emitted as tool progress (`progress_stderr: true`).
 
 ### Extension packages
 

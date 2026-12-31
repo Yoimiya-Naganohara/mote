@@ -1,0 +1,18 @@
+{
+  "name": "subagent",
+  "description": "Delegate a task to a child mote agent turn in an isolated session and return its final answer. Use for independent research, review or parallelizable subtasks. Optional session, cwd, timeout_ms. Recursion depth is capped at MOTE_SUBAGENT_MAX_DEPTH (default 2).",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "prompt": { "type": "string", "description": "Task for the child agent." },
+      "session": { "type": "string", "description": "Optional child session id." },
+      "cwd": { "type": "string", "description": "Optional working directory for the child agent." },
+      "timeout_ms": { "type": "integer", "minimum": 1, "description": "Child process timeout (default 120000)." }
+    },
+    "required": ["prompt"]
+  },
+  "command": "node",
+  "args": ["examples/subagent/subagent.js"],
+  "progress_stderr": true,
+  "inherit_env": ["OPENAI_API_KEY", "OPENCODE_GO_API_KEY", "MOTE_API_KEY"]
+}

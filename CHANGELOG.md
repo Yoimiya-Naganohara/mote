@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.41 — 2027-01-01
+
+### Security
+- Add repository consistency policy test (`tests/repo-consistency.js`) verifying Cargo.toml/Cargo.lock/CHANGELOG latest versions, README hello/release/attestation/installer version examples, `.node-version`, `rust-toolchain.toml` and MSRV references, installer script version/SHA-256 pins against README, and workflow tool pins against README; wire it into preflight, the Security policy job and Rust CLI tests.
+
 ## 0.3.40 — 2027-01-01
 
 ### Security

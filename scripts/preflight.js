@@ -77,6 +77,11 @@ function planSteps(skipBuild) {
       command: node,
       args: ['tests/workflow-pins.js'],
     },
+    {
+      label: 'node tests/repo-consistency.js',
+      command: node,
+      args: ['tests/repo-consistency.js'],
+    },
   ];
   if (!skipBuild) {
     steps.push(

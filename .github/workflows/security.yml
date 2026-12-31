@@ -69,6 +69,7 @@ jobs:
           node-version: 26.15.1
           package-manager-cache: false
       - run: node tests/workflow-pins.js
+      - run: node tests/repo-consistency.js
 
   secret-scan:
     timeout-minutes: 10

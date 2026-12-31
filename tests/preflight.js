@@ -25,6 +25,7 @@ const required = [
   'cargo test --locked',
   'node scripts/generate-protocol-types.js --check',
   'node tests/workflow-pins.js',
+  'node tests/repo-consistency.js',
   'cargo build --release --locked',
   'release binary --version',
 ];

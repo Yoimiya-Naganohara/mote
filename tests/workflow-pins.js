@@ -1026,6 +1026,7 @@ for (const required of [
   'bash scripts/install-cargo-semver-checks.sh',
   'run: bash scripts/check-semver.sh',
   'node tests/workflow-pins.js',
+  'node tests/repo-consistency.js',
   'bash scripts/install-gitleaks.sh',
   'gitleaks git --redact --no-banner --exit-code 1 .',
 ]) {

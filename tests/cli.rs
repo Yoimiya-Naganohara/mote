@@ -792,6 +792,24 @@ fn workflow_policy_is_enforced() {
 }
 
 #[test]
+fn repo_consistency_policy_is_enforced() {
+    if !node_available() {
+        return;
+    }
+    let script = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("repo-consistency.js");
+    let status = Command::new("node")
+        .arg(&script)
+        .status()
+        .expect("run repository consistency policy test");
+    assert!(
+        status.success(),
+        "repository consistency policy test failed: {status:?}"
+    );
+}
+
+#[test]
 fn serve_protocol_schema_is_valid_json() {
     let schema: Value = serde_json::from_str(include_str!("../docs/serve-protocol.schema.json"))
         .expect("serve protocol schema JSON");

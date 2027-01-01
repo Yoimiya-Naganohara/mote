@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.46 — 2027-01-01
+
+### Added
+- Complete Rune client verification: add `draft`/`status` keys and constrain the chat content column so the send control stays inside the window; verify `rune android build --abi arm64-v8a` builds a v2/v3-signed APK containing `libmote_chat_rune.so`; run a headless Windows Rune client smoke test against real `mote serve` + `examples/http-bridge.js` covering history load, streaming reply (`echo: hello e2e`) and cancel (partial `chunk0..` reply retained, status `Cancelled`).
+
 ## 0.3.45 — 2027-01-01
 
 ### Added

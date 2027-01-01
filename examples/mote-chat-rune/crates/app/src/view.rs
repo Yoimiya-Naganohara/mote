@@ -30,7 +30,12 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .center_y()
         .fill(k.c.bg_deep)
         .child(text(crate::TITLE).font(FONT_MD).color(k.c.text_base))
-        .child(text(s.status.clone()).font(FONT_UI).color(k.c.text_muted))
+        .child(
+            text(s.status.clone())
+                .key("status")
+                .font(FONT_UI)
+                .color(k.c.text_muted),
+        )
         .child(spacer())
         .child(
             Button::new("Refresh")
@@ -124,6 +129,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     }
 
     let composer_field = text_input(&s.draft, TextStyle::new(14.0, 400.0))
+        .key("draft")
         .label("Message")
         .placeholder("Message mote…", k.c.text_muted)
         .color(k.c.text_base)
@@ -168,9 +174,9 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
 
     let content = col()
         .key("content")
-        .w_full()
-        .h_full()
+        .grow(1.0)
         .min_w(0.0)
+        .h_full()
         .child(transcript)
         .child(composer);
     let body = row()

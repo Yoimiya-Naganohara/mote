@@ -65,6 +65,18 @@ cargo test --manifest-path examples/mote-chat-rune/Cargo.toml -p app
 The offline `bridge` tests use a local mock HTTP/SSE server and do not require a
 running `mote` process.
 
+The Windows UI can also be driven headlessly against a real local bridge:
+`mote-chat-rune.exe --script script.json --realtime --duration 4 --tree tree.json`.
+The script focuses `draft`, types text, and taps `send` (which becomes the stop
+button while a turn is running). With a deterministic provider, the tree
+asserts the streamed reply, loaded history, and cancelled partial reply
+(`status` shows `Cancelled`).
+
+Android packaging was verified with `rune android build --abi arm64-v8a` using
+Android SDK/NDK, JDK, and a Kotlin compiler at `KOTLIN_HOME` (or `kotlinc` on
+`PATH`); the resulting debug APK is v2/v3 signed and contains
+`lib/arm64-v8a/libmote_chat_rune.so`.
+
 ## Rune pin
 
 Rune is pre-release and has no standalone crates.io release for this framework,

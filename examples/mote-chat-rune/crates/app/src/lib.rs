@@ -46,7 +46,12 @@ pub struct State {
     pub running: bool,
     pub stream_index: Option<usize>,
     pub activity: Vec<ToolActivity>,
+    pub activity_expanded: bool,
     pub copied: Option<(usize, f64)>,
+    pub hovered: Option<usize>,
+    pub hovered_session: Option<String>,
+    pub history_search: TextEdit,
+    pub show_sidebar: bool,
     pub drafts: HashMap<String, String>,
     pub bridge: Bridge,
     queue: Arc<Mutex<Vec<UiEvent>>>,
@@ -66,7 +71,12 @@ impl Default for State {
             running: false,
             stream_index: None,
             activity: Vec::new(),
+            activity_expanded: false,
             copied: None,
+            hovered: None,
+            hovered_session: None,
+            history_search: TextEdit::new(""),
+            show_sidebar: !cfg!(target_os = "android"),
             drafts: HashMap::new(),
             bridge: Bridge::from_env(),
             queue: Arc::new(Mutex::new(Vec::new())),
@@ -119,7 +129,7 @@ fn push_event(queue: &Arc<Mutex<Vec<UiEvent>>>, waker: &Option<rune::Waker>, eve
     }
 }
 
-fn refresh_sessions(state: &mut State, quiet: bool) {
+pub(crate) fn refresh_sessions(state: &mut State, quiet: bool) {
     let Some(waker) = state.waker.clone() else {
         if !quiet {
             state.status = String::from("Bridge is not connected");
@@ -193,6 +203,10 @@ fn send_message(state: &mut State) {
     if text.is_empty() {
         return;
     }
+    send_text(state, text);
+}
+
+fn send_text(state: &mut State, text: String) {
     let Some(waker) = state.waker.clone() else {
         state.status = String::from("Bridge is not connected");
         return;
@@ -247,6 +261,42 @@ fn send_message(state: &mut State) {
             );
         }
     });
+}
+
+fn dismiss_error(state: &mut State, index: usize) {
+    if state.running {
+        return;
+    }
+    if state
+        .messages
+        .get(index)
+        .is_some_and(|message| message.error)
+    {
+        state.messages.remove(index);
+        state.stream_index = None;
+        state.hovered = None;
+        state.copied = None;
+        if state.status.starts_with("Error:") {
+            state.status = String::from("Ready");
+        }
+    }
+}
+
+fn retry_last(state: &mut State) {
+    if state.running {
+        return;
+    }
+    let Some(index) = state.messages.iter().rposition(|message| message.user) else {
+        return;
+    };
+    let text = state.messages[index].text.trim().to_owned();
+    if text.is_empty() {
+        return;
+    }
+    state.messages.truncate(index);
+    state.hovered = None;
+    state.copied = None;
+    send_text(state, text);
 }
 
 fn cancel_turn(state: &mut State) {
@@ -560,6 +610,72 @@ mod tests {
             state.drafts.get("s1").map(String::as_str),
             Some("draft for s1")
         );
+    }
+
+    #[test]
+    fn activity_card_expands_to_show_tool_details() {
+        let mut state = ready_state();
+        state.activity.push(ToolActivity {
+            name: String::from("read"),
+            detail: String::from("{\"path\":\"a\"}"),
+            done: true,
+        });
+        let mut rt = Runtime::new(state, view::view, (960.0, 640.0), Env::new(true, 2.0));
+        rt.frame(0.0);
+        assert!(rt.find("activity").is_some());
+        assert!(rt.find("activity-scroll").is_none());
+
+        let mut state = ready_state();
+        state.activity_expanded = true;
+        state.activity.push(ToolActivity {
+            name: String::from("read"),
+            detail: String::from("{\"path\":\"a\"}"),
+            done: true,
+        });
+        let mut rt = Runtime::new(state, view::view, (960.0, 640.0), Env::new(true, 2.0));
+        rt.frame(0.0);
+        assert!(rt.find("activity-scroll").is_some());
+    }
+
+    #[test]
+    fn error_bubble_renders_retry_and_dismiss_actions() {
+        let mut state = ready_state();
+        state.status = String::from("Error: boom");
+        state.messages.push(ChatMessage {
+            user: false,
+            text: String::from("boom"),
+            error: true,
+        });
+        let mut rt = Runtime::new(state, view::view, (960.0, 640.0), Env::new(true, 2.0));
+        rt.frame(0.0);
+        assert!(rt.find("retry-1").is_some());
+        assert!(rt.find("dismiss-1").is_some());
+        assert!(rt.find("copy-1").is_some());
+    }
+
+    #[test]
+    fn dismissing_an_error_restores_ready_status() {
+        let mut state = ready_state();
+        state.status = String::from("Error: boom");
+        state.messages.push(ChatMessage {
+            user: false,
+            text: String::from("boom"),
+            error: true,
+        });
+        crate::dismiss_error(&mut state, 1);
+        assert_eq!(state.messages.len(), 1);
+        assert_eq!(state.status, "Ready");
+    }
+
+    #[test]
+    fn sidebar_toggle_hides_conversation_list() {
+        let mut state = ready_state();
+        state.show_sidebar = false;
+        let mut rt = Runtime::new(state, view::view, (960.0, 640.0), Env::new(true, 2.0));
+        rt.frame(0.0);
+        assert!(rt.find("sidebar").is_none());
+        assert!(rt.find("sidebar-toggle").is_some());
+        assert!(rt.find("session-s1").is_none());
     }
 
     #[test]

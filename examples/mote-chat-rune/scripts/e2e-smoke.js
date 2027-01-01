@@ -295,8 +295,14 @@ async function main() {
     assertText(sendView.texts, 'hello e2e');
     assertText(sendView.texts, 'echo: hello e2e');
     assert(
-      sendView.statuses.includes('Ready'),
-      `send phase status was ${JSON.stringify(sendView.statuses)}, expected Ready`,
+      sendView.statuses.some(
+        (status) => status === 'hello e2e' || status === 'Ready',
+      ),
+      `send phase status was ${JSON.stringify(sendView.statuses)}, expected idle title or Ready`,
+    );
+    assert(
+      !sendView.statuses.includes('Generating…'),
+      `send phase should settle instead of staying generating: ${JSON.stringify(sendView.statuses)}`,
     );
 
     console.log('Running history/cancel phase...');

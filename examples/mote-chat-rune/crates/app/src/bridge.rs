@@ -269,10 +269,10 @@ fn parse_sse_reader<R: BufRead, F: FnMut(StreamEvent)>(
             data.push_str(rest.strip_prefix(' ').unwrap_or(rest));
         }
     }
-    if !data.is_empty() {
-        if let Some(event) = parse_sse_data(&data) {
-            on_event(event);
-        }
+    if !data.is_empty()
+        && let Some(event) = parse_sse_data(&data)
+    {
+        on_event(event);
     }
     Ok(())
 }

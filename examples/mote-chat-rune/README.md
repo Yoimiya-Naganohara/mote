@@ -82,7 +82,7 @@ starts `examples/http-bridge.js` on an ephemeral localhost port with a random
 bearer token, drives `mote-chat-rune` headlessly with
 `--script --realtime --tree`, and asserts:
 
-- send/streaming: user `hello e2e` and assistant `echo: hello e2e` appear, status `Ready`
+- send/streaming: user `hello e2e` and assistant `echo: hello e2e` appear, the title/status pill settles on the conversation title (`hello e2e`) or `Ready` and is no longer `Generating…`
 - history/cancel: the previous reply reloads via `/sessions/export`, `slow cancel` starts, the second send tap stops it, partial `chunk0...` reply is retained and status is `Cancelled`
 
 It prints `RUNE_E2E_SMOKE_OK` and cleans up processes/temp files. The manual
@@ -94,11 +94,17 @@ The Windows UI can also be driven manually with
 The script focuses `draft`, types text, and taps `send` (which becomes the stop
 button while a turn is running).
 
-The client follows the abus Rune chat pattern: New chat starts a fresh session,
-unsent drafts are kept per session while switching, completed replies expose a
-Copy action with a timed Copied state, tool events render a compact Activity
-card, and session lists refresh quietly after turns without overriding the
-status (for example `Cancelled`).
+The client ports the abus Rune chat visual shell: a frameless translucent
+acrylic desktop window (Windows acrylic backdrop; opaque fallback when the
+backdrop is unavailable) with a floating title pill, Chats toggle and refresh
+button, a floating sidebar with conversation search and New chat, accent-filled
+user bubbles and translucent assistant/error bubbles with asymmetric corners,
+an expandable Activity card for tool events, and a rounded composer that floats
+over the transcript. Hovered messages expose Copy/Copied (via Rune `Tx::copy`
+with a timed confirmation), error messages offer Dismiss/Retry, and the last
+reply offers Regenerate. New chat starts a fresh session, unsent drafts are kept
+per session while switching, and session lists refresh quietly after turns
+without overriding status (for example `Cancelled`).
 
 Android packaging was verified with `rune android build --abi arm64-v8a` using
 Android SDK/NDK, JDK, and a Kotlin compiler at `KOTLIN_HOME` (or `kotlinc` on

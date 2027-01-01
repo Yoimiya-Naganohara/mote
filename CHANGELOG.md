@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.51 — 2027-01-01
+
+### Changed
+- Port the abus Rune chat visual shell into `examples/mote-chat-rune`: frameless acrylic desktop window with `WindowBackdrop::Acrylic`, matte acrylic title pill/buttons, floating conversation sidebar with search and New chat, accent-filled user bubbles and translucent assistant/error bubbles with asymmetric corners, expandable tool Activity card, and a floating rounded composer with icon send/stop control. Add hover-revealed message actions, Copy/Copied, error Dismiss and Retry/Regenerate actions, and keep the existing localhost bridge protocol and Android layout unchanged. Expand headless UI tests to 13 and keep the Windows E2E smoke passing.
+
 ## 0.3.50 — 2027-01-01
 
 ### Added

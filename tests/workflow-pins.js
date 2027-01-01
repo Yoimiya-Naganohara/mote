@@ -395,6 +395,7 @@ const rustToolchainByJob = {
   'security.yml:deny': { toolchain: rustToolchainVersion, components: null },
   'security.yml:version-drift': { toolchain: rustToolchainVersion, components: null },
   'rune-smoke.yml:rune-smoke': { toolchain: rustToolchainVersion, components: null },
+  'android-apk.yml:android-apk': { toolchain: rustToolchainVersion, components: null },
 };
 const rustToolchainJobUses = new Map();
 for (const file of files) {
@@ -467,6 +468,7 @@ const nodeJobs = new Set([
   'security.yml:policy',
   'security.yml:version-drift',
   'rune-smoke.yml:rune-smoke',
+  'android-apk.yml:android-apk',
 ]);
 const setupNodeJobUses = new Map();
 for (const file of files) {
@@ -547,6 +549,7 @@ const expectedJobPermissions = {
   'security.yml:policy': { contents: 'read' },
   'security.yml:secret-scan': { contents: 'read' },
   'rune-smoke.yml:rune-smoke': { contents: 'read' },
+  'android-apk.yml:android-apk': { contents: 'read' },
   'release.yml:verify-version': { contents: 'read' },
   'release.yml:package': { attestations: 'write', contents: 'read', 'id-token': 'write' },
   'release.yml:publish': { attestations: 'write', contents: 'write', 'id-token': 'write' },
@@ -1067,6 +1070,72 @@ for (const fixture of [
   if (!fs.existsSync(path.join(repo, 'examples', 'mote-chat-rune', fixture))) {
     throw new Error(`Rune end-to-end smoke fixture is missing: ${fixture}`);
   }
+}
+
+const androidApkPath = path.join(workflowDir, 'android-apk.yml');
+if (!fs.existsSync(androidApkPath)) {
+  throw new Error('.github/workflows/android-apk.yml is missing');
+}
+const androidApk = fs.readFileSync(androidApkPath, 'utf8').replace(/\r\n/g, '\n');
+const androidApkTriggers = readTriggers(androidApk.split('\n'), 'android-apk.yml');
+if (
+  androidApkTriggers.length !== 1 ||
+  androidApkTriggers[0] !== 'workflow_dispatch'
+) {
+  throw new Error('android-apk workflow must run only on workflow_dispatch');
+}
+for (const required of [
+  'runs-on: windows-latest',
+  'node examples/mote-chat-rune/scripts/android-apk-check.js',
+]) {
+  if (!androidApk.includes(required)) {
+    throw new Error(`android-apk workflow is missing required content: ${required}`);
+  }
+}
+const androidApkScriptPath = path.join(
+  repo,
+  'examples',
+  'mote-chat-rune',
+  'scripts',
+  'android-apk-check.js',
+);
+if (!fs.existsSync(androidApkScriptPath)) {
+  throw new Error('examples/mote-chat-rune/scripts/android-apk-check.js is missing');
+}
+const androidApkScript = fs.readFileSync(androidApkScriptPath, 'utf8');
+for (const required of [
+  "KOTLIN_HOME_VERSION = '2.5.0'",
+  'kotlin-compiler-embeddable-2.5.0.jar',
+  'kotlin-stdlib-2.5.0.jar',
+  'sha256',
+  '.rune-pin.json',
+  "'install'",
+  "'--debug'",
+  "'--locked'",
+  "'rune-cli'",
+  "'android'",
+  "'build'",
+  "'--abi'",
+  "'arm64-v8a'",
+  'KOTLIN_HOME',
+  'aapt2',
+  'apksigner.jar',
+  'com.yoimiya.mote',
+  'dev.rune.RuneActivity',
+  'lib/arm64-v8a/libmote_chat_rune.so',
+  'APK Signature Scheme v2',
+  'APK Signature Scheme v3',
+  'ANDROID_APK_CHECK_OK',
+]) {
+  if (!androidApkScript.includes(required)) {
+    throw new Error(`Android APK check script is missing required content: ${required}`);
+  }
+}
+const androidJarHashes = [
+  ...androidApkScript.matchAll(/sha256: '([0-9a-f]{64})'/g),
+].map((match) => match[1]);
+if (androidJarHashes.length !== 7 || new Set(androidJarHashes).size !== 7) {
+  throw new Error('Android APK check script must pin seven unique SHA-256 jar hashes');
 }
 
 const dependencyReviewPath = path.join(workflowDir, 'dependency-review.yml');

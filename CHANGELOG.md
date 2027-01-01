@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.48 — 2027-01-01
+
+### Added
+- Make Android APK verification repeatable in `examples/mote-chat-rune/scripts/android-apk-check.js`: installs seven SHA-256-pinned Kotlin 2.5.0 compiler jars from Maven Central into a private `KOTLIN_HOME`, installs the pinned Rune CLI via locked `cargo install --debug` unless `--rune-bin` is supplied, ensures `aarch64-linux-android`, runs `rune android build --abi arm64-v8a`, and verifies the APK with `jar tf`, `aapt2 dump badging` (package/activity/INTERNET/ABI) and `apksigner.jar` v2/v3 signature checks. Add manual `Android APK` workflow (Windows, locked actions/pins) with workflow-pins policy enforcing the workflow, pinned Kotlin hashes, Rune pin install, build command and APK assertions.
+
 ## 0.3.47 — 2027-01-01
 
 ### Added

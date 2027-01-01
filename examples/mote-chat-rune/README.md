@@ -99,6 +99,27 @@ Android SDK/NDK, JDK, and a Kotlin compiler at `KOTLIN_HOME` (or `kotlinc` on
 `PATH`); the resulting debug APK is v2/v3 signed and contains
 `lib/arm64-v8a/libmote_chat_rune.so`.
 
+### Automated Android APK check
+
+```sh
+node examples/mote-chat-rune/scripts/android-apk-check.js
+# optional existing rune CLI:
+node examples/mote-chat-rune/scripts/android-apk-check.js --rune-bin target/debug/rune.exe
+```
+
+The check downloads seven pinned Kotlin 2.5.0 compiler jars from Maven Central
+and verifies each SHA-256 before creating a private `KOTLIN_HOME`; installs the
+pinned Rune CLI (`cargo install --debug --locked --git ... --rev ... rune-cli`)
+unless `--rune-bin`/`RUNE_BIN` is provided; ensures the
+`aarch64-linux-android` Rust target; builds `app-arm64-v8a.apk`; then asserts
+with `jar tf`, `aapt2 dump badging` and `apksigner.jar` that the APK contains
+`AndroidManifest.xml`, `classes.dex`, `lib/arm64-v8a/libmote_chat_rune.so`,
+package `com.yoimiya.mote`, launchable activity `dev.rune.RuneActivity`,
+`INTERNET` permission, `arm64-v8a` ABI and verified v2/v3 signatures. It prints
+`ANDROID_APK_CHECK_OK`. The manual `Android APK` workflow
+(`.github/workflows/android-apk.yml`, `workflow_dispatch`) runs the same check
+on `windows-latest`.
+
 ## Rune pin
 
 Rune is pre-release and has no standalone crates.io release for this framework,

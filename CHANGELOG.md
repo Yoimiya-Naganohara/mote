@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.45 — 2027-01-01
+
+### Added
+- Add `examples/mote-chat-rune/`, a standalone Rune desktop + Android client workspace over `examples/http-bridge.js`: session list, transcript export, SSE streaming replies/tool activity and cancel; `crates/app` includes an offline mock-server HTTP/SSE bridge test suite, Windows `cargo test` coverage, Android `aarch64-linux-android` cross-check, Android manifest INTERNET/cleartext-localhost configuration, and README instructions for `adb reverse tcp:8787 tcp:8787`. The workspace pins Rune `dev` rev `c6028c44ba49bd74ca8b29777b6505ec0688062b` and stays outside the root `mote` package/CI dependency graph.
+
 ## 0.3.44 — 2027-01-01
 
 ### Security

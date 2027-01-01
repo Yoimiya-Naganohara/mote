@@ -143,4 +143,21 @@ for (const tool of ['cargo-audit', 'cargo-deny']) {
   }
 }
 
+const runeCargo = read('examples/mote-chat-rune/Cargo.toml');
+const runeRevs = [...runeCargo.matchAll(
+  /^rune(?:-kit|-theme-opencode)? = \{ git = "https:\/\/github\.com\/anomalyco\/rune", rev = "([0-9a-f]{40})"/gm,
+)].map((match) => match[1]);
+if (runeRevs.length !== 3 || new Set(runeRevs).size !== 1) {
+  fail('examples/mote-chat-rune/Cargo.toml must pin rune, rune-kit and rune-theme-opencode to one 40-char rev');
+}
+const runePin = JSON.parse(read('examples/mote-chat-rune/.rune-pin.json'));
+if (
+  runePin.repo !== 'https://github.com/anomalyco/rune' ||
+  runePin.rev !== runeRevs[0] ||
+  !Array.isArray(runePin.required_patches) ||
+  runePin.required_patches.length !== 0
+) {
+  fail('examples/mote-chat-rune/.rune-pin.json does not match the workspace Rune pin');
+}
+
 console.log('REPO_CONSISTENCY_TEST_OK');

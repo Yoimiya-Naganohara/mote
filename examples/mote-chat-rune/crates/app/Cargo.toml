@@ -1,0 +1,20 @@
+[package]
+name = "app"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+name = "mote_chat_rune"
+crate-type = ["cdylib", "rlib"]
+
+[features]
+hot = ["rune/hot"]
+
+[dependencies]
+rune = { workspace = true }
+rune-kit = { workspace = true }
+rune-theme-opencode = { workspace = true }
+serde_json = { workspace = true }
+ureq = { workspace = true }

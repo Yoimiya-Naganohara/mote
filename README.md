@@ -122,7 +122,7 @@ mote job '{"operation":"start","command":"echo hi"}'
 
 `hello` (or `ping`) returns protocol metadata:
 ```json
-{"type":"hello","id":1,"protocol":1,"version":"0.3.44","capabilities":["send","hello","cancel","list_sessions","list_tools","inspect","rename","delete","export","mount","unmount","reload"]}
+{"type":"hello","id":1,"protocol":1,"version":"0.3.45","capabilities":["send","hello","cancel","list_sessions","list_tools","inspect","rename","delete","export","mount","unmount","reload"]}
 ```
 
 For `send`, events are `text_delta`, `tool_call`, `tool_progress`, `tool_result`, then `done` or `error`, each carrying the request `id` and `session`. `cancel` matches an in-flight or queued send by `target` (the send request's `id`) and/or `session`; it replies with `{"type":"cancelled","id":...,"count":N}` and the aborted send ends with an `error` whose `message` is `"cancelled"` and `cancelled: true`. Cancellation is cooperative: provider streams check between chunks, process/persistent/MCP tools terminate, and a transcript interrupted mid-tool still records cancelled tool results so the next turn stays valid.
@@ -168,6 +168,10 @@ node scripts/generate-protocol-types.js --check
 
 Environment: `MOTE_BRIDGE_TOKEN` (optional bearer token required for all endpoints except `/health`; compared timing-safely, or read from `MOTE_BRIDGE_TOKEN_FILE`), `MOTE_BRIDGE_HOST` (bind host, default `127.0.0.1`; warns if non-loopback without a token), `MOTE_BRIDGE_HEARTBEAT_MS` (SSE keep-alive comment interval, default `15000`, `0` disables), `MOTE_BRIDGE_MAX_BODY_BYTES` (request body limit, default 4 MiB; `0` disables, oversized requests get `413`), `MOTE_BIN` (override binary path). JSON responses include `cache-control: no-store` and `x-content-type-options: nosniff`. Client disconnects cancel the corresponding turn; this is a local example, so add TLS at a reverse proxy before exposing it beyond localhost.
 
+### Rune desktop and Android client
+
+`examples/mote-chat-rune/` is a separate Rune workspace (not part of the root Cargo package) that provides a native desktop window and Android app over the HTTP bridge: session list, transcript loading, streaming replies and tool activity, and cancel. On Windows run `node examples/http-bridge.js` then `cargo run --manifest-path examples/mote-chat-rune/Cargo.toml`; set `MOTE_BRIDGE_URL` / `MOTE_BRIDGE_TOKEN` if needed. On Android build with `rune android build --abi arm64-v8a` and connect over localhost using `adb reverse tcp:8787 tcp:8787`; see `examples/mote-chat-rune/README.md`. Rune is pre-release and pinned to an upstream git revision in that workspace; the root `mote` binary and release workflow do not depend on it.
+
 ## Dynamic mounting
 
 - Extension manifest directories are rescanned at the start of every turn: dropping or removing a `*.tool.json` in a configured extension directory takes effect on the next turn with no restart, and an invalid manifest only warns while keeping the previous catalog.
@@ -207,7 +211,7 @@ Contract:
 
 When one assistant turn emits multiple tool calls, independent calls run concurrently and their results are stored and emitted in the original call order. Batches containing `tool_find` stay sequential so lazy tool activation remains deterministic.
 
-Examples in `examples/`: `echo.tool.json` + `echo.js` (basic contract), `echo-worker.tool.json` + `echo-worker.js` (persistent worker contract), `memory.tool.json` + `memory.js` (a small JSON-file long-term memory extension, no core changes), `devtools/` (`read_file`, `write_file`, `sh` backed by `devtools.js`), `subagent/` (`subagent.tool.json` + `subagent.js`: run a child `mote run` turn in an isolated session), `provider-echo.js` + `provider-anthropic.js` (external provider process examples), `http-bridge.js` (local HTTP/SSE adapter around `mote serve`), `serve-client.js` + `.d.ts` (Node SDK example), and `packages/hello/` (versioned extension package example).
+Examples in `examples/`: `echo.tool.json` + `echo.js` (basic contract), `echo-worker.tool.json` + `echo-worker.js` (persistent worker contract), `memory.tool.json` + `memory.js` (a small JSON-file long-term memory extension, no core changes), `devtools/` (`read_file`, `write_file`, `sh` backed by `devtools.js`), `subagent/` (`subagent.tool.json` + `subagent.js`: run a child `mote run` turn in an isolated session), `provider-echo.js` + `provider-anthropic.js` (external provider process examples), `http-bridge.js` (local HTTP/SSE adapter around `mote serve`), `mote-chat-rune/` (separate Rune desktop + Android client workspace over the HTTP bridge), `serve-client.js` + `.d.ts` (Node SDK example), and `packages/hello/` (versioned extension package example).
 
 ### External sub-agents
 
@@ -339,21 +343,21 @@ MOTE_TARGET=x86_64-apple-darwin bash scripts/package.sh
 Pushing a `v*` tag runs the Release workflow: an early `verify-version` job runs `scripts/verify-release-tag.js`, pinned `cargo-audit`, pinned `cargo-deny` (`cargo deny --locked check all`), pinned `cargo-machete` and pinned `cargo-semver-checks` (with full git history and Rust 1.101.0) and blocks packaging unless the tag matches `Cargo.toml`, `Cargo.lock` and `CHANGELOG.md`, the dependency audit/policy passes, dependencies are all used and the API is SemVer-compatible; then it builds and packages Linux x64, Windows x64 and macOS arm64/x64, attests build provenance for each archive/checksum, verifies every SHA-256 checksum, generates a CycloneDX 1.5 SBOM (`mote-v<version>-sbom.cdx.json`) from `cargo metadata` and includes it in `SHA256SUMS`, writes and attests the combined `SHA256SUMS` asset and attests the SBOM, runs `scripts/verify-release.js` (SHA256SUMS + sidecar checksums, SBOM validation, `gh attestation verify` for all four archives, `.sha256` sidecars, SBOM and `SHA256SUMS`, rejects unexpected unverified files, and runs extraction/smoke checks including Linux `mote --version`; Windows `package.ps1` also extracts and runs `mote.exe --version`, and macOS packaging extracts/runs the host-architecture `mote --version` before upload), and publishes the archives, SBOM and checksums as GitHub Release assets. Verify downloaded assets with `sha256sum -c SHA256SUMS` and/or:
 
 ```sh
-gh release download v0.3.44 -R Yoimiya-Naganohara/mote -D release-artifacts
-node scripts/verify-release.js release-artifacts --version v0.3.44
+gh release download v0.3.45 -R Yoimiya-Naganohara/mote -D release-artifacts
+node scripts/verify-release.js release-artifacts --version v0.3.45
 ```
 
 ```sh
-gh attestation verify mote-v0.3.44-x86_64-unknown-linux-gnu.tar.gz -R Yoimiya-Naganohara/mote
-gh attestation verify mote-v0.3.44-sbom.cdx.json -R Yoimiya-Naganohara/mote
+gh attestation verify mote-v0.3.45-x86_64-unknown-linux-gnu.tar.gz -R Yoimiya-Naganohara/mote
+gh attestation verify mote-v0.3.45-sbom.cdx.json -R Yoimiya-Naganohara/mote
 ```
 
 Install a published release binary into `<home>/bin` (`~/.mote/bin`), verifying the release SHA-256 automatically:
 
 ```sh
 node scripts/install.js                                       # latest GitHub release
-node scripts/install.js --version v0.3.44                     # specific tag
-node scripts/install.js --version v0.3.44 --verify-attestation # require gh attestation verify
+node scripts/install.js --version v0.3.45                     # specific tag
+node scripts/install.js --version v0.3.45 --verify-attestation # require gh attestation verify
 node scripts/install.js --sbom-dir ./sbom --verify-attestation # also download + verify SBOM
 node scripts/install.js --dir ./bin --force                   # custom directory / overwrite
 ```

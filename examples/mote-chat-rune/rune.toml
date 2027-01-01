@@ -1,0 +1,9 @@
+[dev]
+patch = ["crates/app/src/view.rs", "crates/app/src/ui/**/*.rs"]
+features = []
+bin = "mote-chat-rune"
+
+[android]
+package = "app"
+manifest = "mobile/android/AndroidManifest.xml"
+res = "mobile/android/res"

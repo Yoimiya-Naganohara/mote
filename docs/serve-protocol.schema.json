@@ -43,12 +43,27 @@
     },
     "send_request": {
       "type": "object",
-      "required": ["type", "text"],
+      "required": ["type"],
+      "description": "Send a user turn. Either text or media (or both) is required.",
       "properties": {
         "type": { "const": "send" },
         "id": {},
         "session": { "type": "string" },
-        "text": { "type": "string", "minLength": 1 }
+        "text": { "type": "string" },
+        "media": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["type"],
+            "properties": {
+              "type": { "enum": ["image", "audio", "file"] },
+              "mime_type": { "type": "string" },
+              "data": { "type": "string" },
+              "artifact": { "type": "string" },
+              "name": { "type": "string" }
+            }
+          }
+        }
       }
     },
     "cancel_request": {

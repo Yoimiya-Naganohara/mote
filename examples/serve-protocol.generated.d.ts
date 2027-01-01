@@ -10,7 +10,14 @@ export interface SendRequest {
   type: "send";
   id?: unknown;
   session?: string;
-  text: string;
+  text?: string;
+  media?: Array<{
+    type: "image" | "audio" | "file";
+    mime_type?: string;
+    data?: string;
+    artifact?: string;
+    name?: string;
+  }>;
 }
 
 export interface CancelRequest {

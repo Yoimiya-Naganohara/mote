@@ -225,6 +225,182 @@ fn persistent_tool_does_not_retry_tool_errors() {
 }
 
 #[test]
+fn devtools_persistent_worker_reads_writes_and_runs_shell() {
+    if !node_available() {
+        return;
+    }
+    let dir = temp_dir("devtools");
+    let script = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("examples")
+        .join("devtools")
+        .join("devtools.js");
+    let file = dir.join("note.txt");
+    let manifest_path = dir.join("devtools.tool.json");
+    let write_manifest = manifest_for(
+        "write_file",
+        &script,
+        &manifest_path,
+        &["write_file", "--worker"],
+    );
+    let read_manifest = manifest_for(
+        "read_file",
+        &script,
+        &manifest_path,
+        &["read_file", "--worker"],
+    );
+    let sh_manifest = manifest_for("sh", &script, &manifest_path, &["sh", "--worker"]);
+
+    let written = run_tool(
+        &write_manifest,
+        &json!({ "path": file.to_string_lossy(), "content": "one\ntwo\nthree\n" }),
+        5000,
+    )
+    .expect("write_file");
+    assert!(written.contains("\"ok\":true"), "{written}");
+    let read = run_tool(
+        &read_manifest,
+        &json!({ "path": file.to_string_lossy(), "offset": 2, "limit": 2 }),
+        5000,
+    )
+    .expect("read_file");
+    assert_eq!(read, "two\nthree");
+    // Call again on the same persistent worker to verify the NDJSON loop stays alive.
+    let full = run_tool(
+        &read_manifest,
+        &json!({ "path": file.to_string_lossy() }),
+        5000,
+    )
+    .expect("read_file again");
+    assert_eq!(full, "one\ntwo\nthree\n");
+    let image = dir.join("sample.png");
+    fs::write(&image, b"png-bytes").expect("write image");
+    let image_output = run_tool(
+        &read_manifest,
+        &json!({ "path": image.to_string_lossy() }),
+        5000,
+    )
+    .expect("read_file image");
+    assert!(image_output.contains("\"mote_content\""), "{image_output}");
+    assert!(
+        image_output.contains("\"mime_type\":\"image/png\""),
+        "{image_output}"
+    );
+    assert!(
+        image_output.contains("\"data\":\"cG5nLWJ5dGVz\""),
+        "{image_output}"
+    );
+    let output = run_tool(
+        &sh_manifest,
+        &json!({ "command": "echo devtools-ok" }),
+        20000,
+    )
+    .expect("sh");
+    assert!(output.contains("devtools-ok"), "{output}");
+    // Reuse the same shell on a second call.
+    let again = run_tool(
+        &sh_manifest,
+        &json!({ "command": "echo devtools-again" }),
+        20000,
+    )
+    .expect("sh again");
+    assert!(again.contains("devtools-again"), "{again}");
+    // cwd is applied per call.
+    let pwd = run_tool(
+        &sh_manifest,
+        &json!({ "command": "node -e \"process.stdout.write(process.cwd())\"", "cwd": dir.to_string_lossy() }),
+        20000,
+    )
+    .expect("sh cwd");
+    assert!(
+        pwd.trim()
+            .eq_ignore_ascii_case(dir.to_string_lossy().trim()),
+        "{pwd:?} vs {:?}",
+        dir.to_string_lossy()
+    );
+    // A failing command is an error and the worker recovers for the next call.
+    let error = run_tool(
+        &sh_manifest,
+        &json!({ "command": "node -e \"process.exit(7)\"" }),
+        20000,
+    )
+    .expect_err("nonzero exit");
+    assert!(error.contains("code 7") || error.contains("7"), "{error}");
+    let recovered = run_tool(
+        &sh_manifest,
+        &json!({ "command": "echo devtools-recovered" }),
+        20000,
+    )
+    .expect("sh recovered");
+    assert!(recovered.contains("devtools-recovered"), "{recovered}");
+    // A timeout kills the shell and the next call starts a fresh one.
+    let timeout = run_tool(
+        &sh_manifest,
+        &json!({ "command": "node -e \"setTimeout(() => {}, 5000)\"", "timeout_ms": 300 }),
+        20000,
+    )
+    .expect_err("timeout");
+    assert!(timeout.contains("timed out"), "{timeout}");
+    let after_timeout = run_tool(
+        &sh_manifest,
+        &json!({ "command": "echo devtools-after-timeout" }),
+        20000,
+    )
+    .expect("sh after timeout");
+    assert!(
+        after_timeout.contains("devtools-after-timeout"),
+        "{after_timeout}"
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn memory_persistent_worker_remembers_searches_and_reuses_process() {
+    if !node_available() {
+        return;
+    }
+    let dir = temp_dir("memory");
+    let script = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("examples")
+        .join("memory.js");
+    let memory_file = dir.join("memory.json");
+    let manifest_path = dir.join("memory.tool.json");
+    let manifest = json!({
+        "name": "memory",
+        "description": "test memory",
+        "persistent": true,
+        "command": "node",
+        "args": [script.to_string_lossy(), "--worker"],
+        "env": { "MOTE_MEMORY_FILE": memory_file.to_string_lossy() },
+        "parameters": {
+            "type": "object",
+            "properties": { "operation": { "type": "string" } },
+            "required": ["operation"]
+        }
+    });
+    let manifest = parse_manifest(&manifest.to_string(), &manifest_path).expect("manifest");
+    let remembered = run_tool(
+        &manifest,
+        &json!({ "operation": "remember", "name": "color", "content": "blue" }),
+        5000,
+    )
+    .expect("remember");
+    assert!(remembered.contains("\"count\":1"), "{remembered}");
+    let listed = run_tool(&manifest, &json!({ "operation": "list" }), 5000).expect("list");
+    assert!(listed.contains("blue"), "{listed}");
+    let searched = run_tool(
+        &manifest,
+        &json!({ "operation": "search", "query": "blue" }),
+        5000,
+    )
+    .expect("search");
+    assert!(searched.contains("color"), "{searched}");
+    let error =
+        run_tool(&manifest, &json!({ "operation": "bogus" }), 5000).expect_err("invalid operation");
+    assert!(error.contains("operation must be"), "{error}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn persistent_tool_retries_after_worker_transport_failure() {
     if !node_available() {
         return;

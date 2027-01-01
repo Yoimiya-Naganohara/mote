@@ -84,6 +84,9 @@ bearer token, drives `mote-chat-rune` headlessly with
 
 - send/streaming: user `hello e2e` and assistant `echo: hello e2e` appear, the title/status pill settles on the conversation title (`hello e2e`) or `Ready` and is no longer `Generating…`
 - history/cancel: the previous reply reloads via `/sessions/export`, `slow cancel` starts, the second send tap stops it, partial `chunk0...` reply is retained and status is `Cancelled`
+- multi-session: a `slow background` turn keeps running while New chat starts another session, `hello parallel` completes `echo: hello parallel` in the active chat, and the first session remains visible in the sidebar
+- settings session: tapping the sidebar Settings entry opens the settings page without removing the sidebar, tapping the API nav item renders the API type/Base URL/API key/Model fields, and the chat composer is replaced
+- image attachment/history: tapping Attach, answering the native file dialog with a >256 KiB PNG, sending a caption, verifying the provider receives the OpenAI image block, then reloading the session and rendering the offloaded artifact image through the bridge endpoint
 
 It prints `RUNE_E2E_SMOKE_OK` and cleans up processes/temp files. The manual
 `Rune Smoke` workflow (`.github/workflows/rune-smoke.yml`, `workflow_dispatch`)
@@ -95,16 +98,26 @@ The script focuses `draft`, types text, and taps `send` (which becomes the stop
 button while a turn is running).
 
 The client ports the abus Rune chat visual shell: a frameless translucent
-acrylic desktop window (Windows acrylic backdrop; opaque fallback when the
-backdrop is unavailable) with a floating title pill, Chats toggle and refresh
+acrylic desktop window using Rune's `Titlebar` band (native OS
+minimize/maximize/close controls, resize edges, Aero Snap and a drag region;
+Windows acrylic backdrop with an opaque fallback when unavailable) with a
+floating title pill, Chats toggle and refresh
 button, a floating sidebar with conversation search and New chat, accent-filled
 user bubbles and translucent assistant/error bubbles with asymmetric corners,
 an expandable Activity card for tool events, and a rounded composer that floats
-over the transcript. Hovered messages expose Copy/Copied (via Rune `Tx::copy`
-with a timed confirmation), error messages offer Dismiss/Retry, and the last
-reply offers Regenerate. New chat starts a fresh session, unsent drafts are kept
-per session while switching, and session lists refresh quietly after turns
-without overriding status (for example `Cancelled`).
+over the transcript. Attach images through the image button (native picker),
+drag/drop or clipboard paste; pending images show bounded thumbnails with
+remove buttons, are kept per-session alongside drafts, can be sent without text,
+and render in user bubbles. History reloads stored `content_parts`; offloaded
+artifact images are fetched from `GET /artifacts/media/<file>` on the bridge. Multiple sessions keep independent transcripts, drafts,
+activity and in-flight streams: switching chats or starting a new one while a
+turn is running moves the background turn to the sidebar (`Generating…`) and
+returns to it when reselected. Sidebar rows support double-click/icon rename and
+two-click delete confirmation, and a full-width Settings entry in the sidebar footer. Settings opens as a session in the main column and covers the window titlebar (the sidebar stays visible and highlights Settings): it follows the HTML design exactly with a centered 1056pt shell, 256pt rail, 728pt page column, Back to chat, subtle transparent rail search, 28pt nav rows, select-style Theme/API-type dropdowns, 22pt accent swatches, 30×18 switches, 28pt inputs, 20pt card rows and a stacked single-column layout below 800pt width. Pages are Appearance, Chat, API, Connection and About; changes persist theme (System/Light/Dark), accent (Blue/Graphite/Green/Pink), Enter-sends, Follow-latest, API type (OpenAI-compatible/OpenAI/Anthropic), Base URL, API key and Model in `chat-rune.json` under `MOTE_HOME` or `~/.mote`; selecting a chat, New chat or Back to chat returns to the conversation. The shell also matches the design: 272pt sidebar, left-aligned 30pt title pill next to the Chats toggle, only the Settings titlebar button (no refresh/Copy chat), assistant replies as plain OpenCode-style Markdown without a bubble, and a compact activity timeline with summary grammar, 2pt nested rail, 28pt tool rows and a single-line `Ran … · Read …` summary. Hovered messages expose Copy/Copied (via Rune
+`Tx::copy` with a timed confirmation), error messages offer Dismiss/Retry, and
+the last reply offers Regenerate. New chat starts a fresh session, unsent drafts
+are kept per session while switching, and session lists refresh quietly after
+turns without overriding status (for example `Cancelled`).
 
 Android packaging was verified with `rune android build --abi arm64-v8a` using
 Android SDK/NDK, JDK, and a Kotlin compiler at `KOTLIN_HOME` (or `kotlinc` on

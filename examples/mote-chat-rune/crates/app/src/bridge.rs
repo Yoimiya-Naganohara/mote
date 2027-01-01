@@ -3,8 +3,9 @@
 //! The UI works the same on Windows (local bridge) and Android (`adb reverse`
 //! makes the PC bridge available at `127.0.0.1:8787`).
 
+use base64::Engine as _;
 use serde_json::{Value, json};
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read};
 use std::time::Duration;
 
 #[derive(Clone, Debug)]
@@ -22,9 +23,35 @@ pub struct SessionInfo {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MediaAttachment {
+    pub kind: String,
+    pub mime_type: String,
+    pub data: Option<String>,
+    pub artifact: Option<String>,
+    pub name: String,
+}
+
+impl MediaAttachment {
+    pub fn image(mime_type: impl Into<String>, data: String, name: impl Into<String>) -> Self {
+        Self {
+            kind: String::from("image"),
+            mime_type: mime_type.into(),
+            data: Some(data),
+            artifact: None,
+            name: name.into(),
+        }
+    }
+
+    pub fn base64_data(&self) -> Option<&str> {
+        self.data.as_deref()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HistoryMessage {
     pub role: String,
     pub text: String,
+    pub media: Vec<MediaAttachment>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -65,7 +92,37 @@ impl Bridge {
 
     pub fn history(&self, session: &str) -> Result<Vec<HistoryMessage>, String> {
         let value = self.post_json("/sessions/export", &json!({ "session": session }))?;
-        Ok(parse_export_messages(&value))
+        let mut messages = parse_export_messages(&value);
+        self.resolve_artifacts(&mut messages);
+        Ok(messages)
+    }
+
+    fn resolve_artifacts(&self, messages: &mut [HistoryMessage]) {
+        for message in messages {
+            for media in &mut message.media {
+                if media.data.is_some() {
+                    continue;
+                }
+                let Some(name) = media
+                    .artifact
+                    .as_deref()
+                    .and_then(|artifact| artifact.strip_prefix("artifacts/media/"))
+                else {
+                    continue;
+                };
+                if name.is_empty()
+                    || !name
+                        .chars()
+                        .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '-' | '_'))
+                    || name.contains("..")
+                {
+                    continue;
+                }
+                if let Ok(bytes) = self.get_bytes(&format!("/artifacts/media/{name}")) {
+                    media.data = Some(base64::engine::general_purpose::STANDARD.encode(bytes));
+                }
+            }
+        }
     }
 
     pub fn cancel(&self, session: &str) -> Result<(), String> {
@@ -73,15 +130,76 @@ impl Bridge {
         Ok(())
     }
 
-    pub fn send<F>(&self, session: &str, text: &str, on_event: &mut F) -> Result<(), String>
+    pub fn rename(&self, session: &str, title: &str) -> Result<(), String> {
+        let _ = self.post_json(
+            "/sessions/rename",
+            &json!({ "session": session, "title": title }),
+        )?;
+        Ok(())
+    }
+
+    pub fn delete(&self, session: &str) -> Result<(), String> {
+        let _ = self.post_json("/sessions/delete", &json!({ "session": session }))?;
+        Ok(())
+    }
+
+    pub fn send<F>(
+        &self,
+        session: &str,
+        text: &str,
+        media: &[MediaAttachment],
+        on_event: &mut F,
+    ) -> Result<(), String>
     where
         F: FnMut(StreamEvent),
     {
-        let body = json!({ "session": session, "text": text }).to_string();
+        let mut payload = json!({ "session": session, "text": text });
+        let parts: Vec<Value> = media
+            .iter()
+            .filter_map(|attachment| {
+                let data = attachment.base64_data()?;
+                let mut part = json!({
+                    "type": attachment.kind,
+                    "mime_type": attachment.mime_type,
+                    "data": data,
+                });
+                if !attachment.name.trim().is_empty() {
+                    part["name"] = Value::String(attachment.name.clone());
+                }
+                Some(part)
+            })
+            .collect();
+        if !parts.is_empty() {
+            payload["media"] = Value::Array(parts);
+        }
+        let body = payload.to_string();
         let response = self.post_raw("/send", &body)?;
         let mut body = response.into_body();
         let reader = BufReader::new(body.as_reader());
         parse_sse_reader(reader, on_event)
+    }
+
+    fn get_bytes(&self, path: &str) -> Result<Vec<u8>, String> {
+        let url = format!("{}{path}", self.base_url);
+        let mut request = http_agent().get(&url);
+        if !self.token.is_empty() {
+            let auth = format!("Bearer {}", self.token);
+            request = request.header("authorization", auth.as_str());
+        }
+        let mut response = request
+            .call()
+            .map_err(|error| format!("GET {path} failed: {error}"))?;
+        let status = response.status().as_u16();
+        if status >= 400 {
+            return Err(format!("GET {path} HTTP {status}"));
+        }
+        let mut bytes = Vec::new();
+        response
+            .body_mut()
+            .as_reader()
+            .read_to_end(&mut bytes)
+            .map_err(|error| format!("GET {path} read failed: {error}"))?;
+        Ok(bytes)
     }
 
     fn get_json(&self, path: &str) -> Result<Value, String> {
@@ -232,13 +350,50 @@ pub fn parse_export_messages(value: &Value) -> Vec<HistoryMessage> {
                     if role != "user" && role != "assistant" {
                         return None;
                     }
-                    let text = message.get("content").and_then(Value::as_str)?;
-                    if text.is_empty() {
+                    let text = message.get("content").and_then(Value::as_str).unwrap_or("");
+                    let media: Vec<MediaAttachment> = message
+                        .get("content_parts")
+                        .and_then(Value::as_array)
+                        .map(|parts| {
+                            parts
+                                .iter()
+                                .filter_map(|block| {
+                                    let kind = block.get("type")?.as_str()?;
+                                    if !matches!(kind, "image" | "audio" | "file") {
+                                        return None;
+                                    }
+                                    Some(MediaAttachment {
+                                        kind: kind.to_owned(),
+                                        mime_type: block
+                                            .get("mime_type")
+                                            .and_then(Value::as_str)
+                                            .unwrap_or("application/octet-stream")
+                                            .to_owned(),
+                                        data: block
+                                            .get("data")
+                                            .and_then(Value::as_str)
+                                            .map(str::to_owned),
+                                        artifact: block
+                                            .get("artifact")
+                                            .and_then(Value::as_str)
+                                            .map(str::to_owned),
+                                        name: block
+                                            .get("name")
+                                            .and_then(Value::as_str)
+                                            .unwrap_or("")
+                                            .to_owned(),
+                                    })
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    if text.is_empty() && media.is_empty() {
                         return None;
                     }
                     Some(HistoryMessage {
                         role: role.to_owned(),
                         text: text.to_owned(),
+                        media,
                     })
                 })
                 .collect()
@@ -449,10 +604,12 @@ mod tests {
                 HistoryMessage {
                     role: "user".to_owned(),
                     text: "hi".to_owned(),
+                    media: Vec::new(),
                 },
                 HistoryMessage {
                     role: "assistant".to_owned(),
                     text: "hello".to_owned(),
+                    media: Vec::new(),
                 },
             ]
         );
@@ -491,7 +648,7 @@ data: {"type":"done","text":"hello"}"#,
         let bridge = Bridge::new(base, "");
         let mut events = Vec::new();
         bridge
-            .send("s1", "hi", &mut |event| events.push(event))
+            .send("s1", "hi", &[], &mut |event| events.push(event))
             .expect("send");
         assert_eq!(
             events,
@@ -519,6 +676,102 @@ data: {"type":"done","text":"hello"}"#,
         assert!(request.starts_with("POST /send HTTP/1.1"));
         assert!(request.contains(r#""session":"s1""#));
         assert!(request.contains(r#""text":"hi""#));
+
+        let (tx, rx) = mpsc::channel();
+        let body = [
+            ": connected",
+            "",
+            r#"event: done
+data: {"type":"done","text":"seen"}"#,
+            "",
+        ]
+        .join("\n");
+        let base = serve_once("200 OK", "text/event-stream", body, tx);
+        let bridge = Bridge::new(base, "");
+        let media = [MediaAttachment::image(
+            "image/png",
+            "aGVsbG8=".into(),
+            "a.png",
+        )];
+        bridge
+            .send("s1", "look", &media, &mut |_| {})
+            .expect("media send");
+        let request = rx.recv().expect("media request");
+        assert!(request.contains(r#""media":[{""#));
+        assert!(request.contains(r#""mime_type":"image/png""#));
+        assert!(request.contains(r#""data":"aGVsbG8=""#));
+        assert!(request.contains(r#""name":"a.png""#));
+    }
+
+    #[test]
+    fn parses_export_media_blocks() {
+        let value = serde_json::json!({
+            "messages": [
+                {
+                    "role": "user",
+                    "content": "look",
+                    "content_parts": [
+                        { "type": "image", "mime_type": "image/png", "data": "aGVsbG8=", "name": "a.png" },
+                        { "type": "audio", "mime_type": "audio/wav", "artifact": "artifacts/media/a.wav" }
+                    ]
+                },
+                {
+                    "role": "user",
+                    "content": "",
+                    "content_parts": [
+                        { "type": "image", "mime_type": "image/jpeg", "data": "eA==" }
+                    ]
+                },
+                { "role": "assistant", "content": "ok" },
+                { "role": "assistant" }
+            ]
+        });
+        let messages = parse_export_messages(&value);
+        assert_eq!(messages.len(), 3);
+        assert_eq!(messages[0].media.len(), 2);
+        assert_eq!(messages[0].media[0].kind, "image");
+        assert_eq!(messages[0].media[0].data.as_deref(), Some("aGVsbG8="));
+        assert_eq!(
+            messages[0].media[1].artifact.as_deref(),
+            Some("artifacts/media/a.wav")
+        );
+        assert_eq!(messages[1].text, "");
+        assert_eq!(messages[1].media.len(), 1);
+    }
+
+    #[test]
+    fn renames_and_deletes_sessions() {
+        let (tx, rx) = mpsc::channel();
+        let base = serve_once(
+            "200 OK",
+            "application/json",
+            r#"{"type":"renamed","session":"s1","title":"New title"}"#.to_owned(),
+            tx,
+        );
+        Bridge::new(base, "secret")
+            .rename("s1", "New title")
+            .expect("rename");
+        let request = rx.recv().expect("request");
+        assert!(request.starts_with("POST /sessions/rename HTTP/1.1"));
+        assert!(request.contains(r#""session":"s1""#));
+        assert!(request.contains(r#""title":"New title""#));
+        assert!(
+            request
+                .to_ascii_lowercase()
+                .contains("authorization: bearer secret")
+        );
+
+        let (tx, rx) = mpsc::channel();
+        let base = serve_once(
+            "200 OK",
+            "application/json",
+            r#"{"type":"deleted","session":"s1"}"#.to_owned(),
+            tx,
+        );
+        Bridge::new(base, "").delete("s1").expect("delete");
+        let request = rx.recv().expect("request");
+        assert!(request.starts_with("POST /sessions/delete HTTP/1.1"));
+        assert!(request.contains(r#""session":"s1""#));
     }
 
     #[test]

@@ -2,12 +2,14 @@
 // Minimal local HTTP/SSE bridge in front of `mote serve`.
 // Usage: node examples/http-bridge.js [port]
 // Endpoints: GET /health, GET /tools, GET /sessions,
+// GET /artifacts/media/<file>,
 // POST /inspect, /send, /cancel, /sessions/rename, /sessions/delete, /sessions/export
 // Local example only; add authentication/reverse-proxy controls before exposing remotely.
 
 const crypto = require('node:crypto');
 const http = require('node:http');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 
@@ -173,6 +175,78 @@ function sendJson(res, status, value) {
   res.end(body);
 }
 
+function artifactMimeType(name) {
+  const extension = path.extname(name).slice(1).toLowerCase();
+  switch (extension) {
+    case 'png':
+      return 'image/png';
+    case 'jpg':
+    case 'jpeg':
+      return 'image/jpeg';
+    case 'webp':
+      return 'image/webp';
+    case 'gif':
+      return 'image/gif';
+    case 'svg':
+      return 'image/svg+xml';
+    case 'mp3':
+      return 'audio/mpeg';
+    case 'wav':
+      return 'audio/wav';
+    case 'ogg':
+      return 'audio/ogg';
+    case 'flac':
+      return 'audio/flac';
+    case 'mp4':
+      return 'video/mp4';
+    case 'webm':
+      return 'video/webm';
+    case 'pdf':
+      return 'application/pdf';
+    case 'json':
+      return 'application/json';
+    case 'txt':
+      return 'text/plain; charset=utf-8';
+    default:
+      return 'application/octet-stream';
+  }
+}
+
+// Resolve `<home>/artifacts/media/<name>` and verify the real path stays inside
+// the media directory, so traversal or symlinks cannot expose other files.
+function resolveArtifact(name) {
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name) || name.includes('..')) {
+    return null;
+  }
+  let rawHome = process.env.MOTE_HOME || process.env.TINY_AGENT_HOME;
+  let home = rawHome
+    ? rawHome
+    : (() => {
+        const base = os.homedir();
+        const current = path.join(base, '.mote');
+        const legacy = path.join(base, '.tiny-agent');
+        return !fs.existsSync(current) && fs.existsSync(legacy) ? legacy : current;
+      })();
+  const mediaDir = path.resolve(home, 'artifacts', 'media');
+  const candidate = path.resolve(mediaDir, name);
+  if (path.dirname(candidate) !== mediaDir) return null;
+  let realDir;
+  try {
+    realDir = fs.realpathSync(mediaDir);
+  } catch {
+    return null;
+  }
+  let realCandidate;
+  try {
+    realCandidate = fs.realpathSync(candidate);
+  } catch {
+    return null;
+  }
+  const relative = path.relative(realDir, realCandidate);
+  if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) return null;
+  return { path: realCandidate, mime: artifactMimeType(name) };
+}
+
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url || '/', 'http://127.0.0.1');
   try {
@@ -187,6 +261,23 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'GET' && url.pathname === '/tools') {
       const response = await requestOnce({ type: 'list_tools' });
       sendJson(res, 200, { tools: response.tools || [] });
+      return;
+    }
+    if (req.method === 'GET' && url.pathname.startsWith('/artifacts/media/')) {
+      const name = decodeURIComponent(url.pathname.slice('/artifacts/media/'.length));
+      const resolved = resolveArtifact(name);
+      if (!resolved) {
+        sendJson(res, 404, { error: 'artifact not found' });
+        return;
+      }
+      const bytes = await fs.promises.readFile(resolved.path);
+      res.writeHead(200, {
+        'content-type': resolved.mime,
+        'content-length': bytes.length,
+        'cache-control': 'no-store',
+        'x-content-type-options': 'nosniff',
+      });
+      res.end(bytes);
       return;
     }
     if (req.method === 'GET' && url.pathname === '/sessions') {
@@ -248,7 +339,12 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'POST' && url.pathname === '/send') {
       const body = await readJsonBody(req);
       const text = typeof body.text === 'string' ? body.text : '';
-      if (!text.trim()) {
+      const media = Array.isArray(body.media)
+        ? body.media
+        : Array.isArray(body.parts)
+          ? body.parts
+          : [];
+      if (!text.trim() && media.length === 0) {
         sendJson(res, 400, { error: 'text is required' });
         return;
       }
@@ -282,8 +378,10 @@ const server = http.createServer(async (req, res) => {
           );
         }
       });
+      const request = { type: 'send', session, text };
+      if (media.length) request.media = media;
       sendId = sendToMote(
-        { type: 'send', session, text },
+        request,
         {
           onEvent: (event) => {
             res.write(`event: ${event.event || 'event'}\ndata: ${JSON.stringify(event)}\n\n`);

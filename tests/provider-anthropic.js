@@ -237,6 +237,44 @@ async function main() {
       'converted tools',
     );
 
+    // 1b. OpenAI-style image_url blocks translate to Anthropic base64 images.
+    requests = [];
+    const imageRun = await runProcess(process.execPath, [adapter], {
+      env: adapterEnv,
+      input: JSON.stringify({
+        model: 'claude-test',
+        messages: [
+          {
+            role: 'user',
+            content: [
+              { type: 'text', text: 'describe' },
+              { type: 'image_url', image_url: { url: 'data:image/png;base64,aGVsbG8=' } },
+            ],
+          },
+        ],
+        tools: [],
+        stream: true,
+      }),
+    });
+    assert(imageRun.code === 0, `image adapter failed: ${imageRun.stderr}`);
+    assert(requests.length === 1, `expected 1 image request, got ${requests.length}`);
+    assertJson(
+      requests[0].body.messages,
+      [
+        {
+          role: 'user',
+          content: [
+            { type: 'text', text: 'describe' },
+            {
+              type: 'image',
+              source: { type: 'base64', media_type: 'image/png', data: 'aGVsbG8=' },
+            },
+          ],
+        },
+      ],
+      'converted image message',
+    );
+
     // 2. Assistant tool_calls and tool results translate to Anthropic blocks.
     requests = [];
     const translateRun = await runProcess(process.execPath, [adapter], {
@@ -287,6 +325,68 @@ async function main() {
         },
       ],
       'converted tool transcript',
+    );
+
+    // 2b. Tool results with image blocks become Anthropic tool_result content arrays.
+    requests = [];
+    const toolImageRun = await runProcess(process.execPath, [adapter], {
+      env: adapterEnv,
+      input: JSON.stringify({
+        model: 'claude-test',
+        messages: [
+          { role: 'user', content: 'tool image check' },
+          {
+            role: 'assistant',
+            content: null,
+            tool_calls: [
+              {
+                id: 'call_img',
+                type: 'function',
+                function: { name: 'read_image', arguments: '{}' },
+              },
+            ],
+          },
+          {
+            role: 'tool',
+            tool_call_id: 'call_img',
+            content: [
+              { type: 'text', text: 'read ok' },
+              { type: 'image_url', image_url: { url: 'data:image/png;base64,aGVsbG8=' } },
+            ],
+          },
+        ],
+        tools: [],
+        stream: true,
+      }),
+    });
+    assert(toolImageRun.code === 0, `tool image adapter failed: ${toolImageRun.stderr}`);
+    assert(requests.length === 1, `expected 1 tool image request, got ${requests.length}`);
+    assertJson(
+      requests[0].body.messages,
+      [
+        { role: 'user', content: [{ type: 'text', text: 'tool image check' }] },
+        {
+          role: 'assistant',
+          content: [{ type: 'tool_use', id: 'call_img', name: 'read_image', input: {} }],
+        },
+        {
+          role: 'user',
+          content: [
+            {
+              type: 'tool_result',
+              tool_use_id: 'call_img',
+              content: [
+                { type: 'text', text: 'read ok' },
+                {
+                  type: 'image',
+                  source: { type: 'base64', media_type: 'image/png', data: 'aGVsbG8=' },
+                },
+              ],
+            },
+          ],
+        },
+      ],
+      'converted tool image transcript',
     );
 
     // 3. End-to-end: mote runs a tool requested by the fake Anthropic server.

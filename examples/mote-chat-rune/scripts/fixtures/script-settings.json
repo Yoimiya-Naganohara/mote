@@ -1,0 +1,5 @@
+[
+  {"t": 0.2, "type": "wait", "key": "draft", "wait_s": 3.0},
+  {"t": 0.4, "type": "tap", "key": "sidebar-settings"},
+  {"t": 0.8, "type": "tap", "key": "settings-nav-api"}
+]

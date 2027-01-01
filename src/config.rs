@@ -65,6 +65,12 @@ pub struct Config {
     pub hooks: Vec<HookConfig>,
     #[serde(default = "default_max_tool_output_bytes")]
     pub max_tool_output_bytes: usize,
+    /// Inline media blocks larger than this are offloaded to artifacts; `0` keeps all inline.
+    #[serde(default = "default_max_inline_media_bytes")]
+    pub max_inline_media_bytes: usize,
+    /// Optional total per-media-block byte limit; `0` disables the limit.
+    #[serde(default)]
+    pub max_media_bytes: usize,
     #[serde(default)]
     pub headers: HashMap<String, String>,
     #[serde(default = "default_request_timeout_ms")]
@@ -103,6 +109,10 @@ fn default_max_tool_output_bytes() -> usize {
     64 * 1024
 }
 
+fn default_max_inline_media_bytes() -> usize {
+    256 * 1024
+}
+
 fn default_request_timeout_ms() -> u64 {
     120_000
 }
@@ -125,6 +135,8 @@ impl Default for Config {
             mcp_servers: Vec::new(),
             hooks: Vec::new(),
             max_tool_output_bytes: default_max_tool_output_bytes(),
+            max_inline_media_bytes: default_max_inline_media_bytes(),
+            max_media_bytes: 0,
             headers: HashMap::new(),
             request_timeout_ms: default_request_timeout_ms(),
             max_retries: default_max_retries(),
@@ -195,6 +207,16 @@ impl Config {
             && let Ok(retries) = value.trim().parse::<usize>()
         {
             config.max_retries = retries;
+        }
+        if let Some(value) = env_value("MAX_INLINE_MEDIA_BYTES")
+            && let Ok(bytes) = value.trim().parse::<usize>()
+        {
+            config.max_inline_media_bytes = bytes;
+        }
+        if let Some(value) = env_value("MAX_MEDIA_BYTES")
+            && let Ok(bytes) = value.trim().parse::<usize>()
+        {
+            config.max_media_bytes = bytes;
         }
         if let Some(value) = env_value("MAX_CONTEXT_MESSAGES")
             && let Ok(max) = value.trim().parse::<usize>()

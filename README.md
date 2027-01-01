@@ -1,4 +1,4 @@
-# mote
+﻿# mote
 
 A small, extensible agent core:
 
@@ -34,6 +34,8 @@ Requirements: Rust (edition 2024, 1.88+). Node/Python only if your own extension
   "max_tool_rounds": 16,
   "tool_timeout_ms": 30000,
   "max_tool_output_bytes": 65536,
+  "max_inline_media_bytes": 262144,
+  "max_media_bytes": 0,
   "request_timeout_ms": 120000,
   "max_retries": 2,
   "max_context_messages": 0,
@@ -57,9 +59,11 @@ Environment overrides:
 - `MOTE_HEADERS` (JSON object of extra provider headers, e.g. `{"x-opencode-session":"mote"}`)
 - `MOTE_EXTENSIONS` (`;` on Windows, `:` on Unix)
 - `MOTE_REQUEST_TIMEOUT_MS`, `MOTE_MAX_RETRIES`, `MOTE_MAX_CONTEXT_MESSAGES`
+- `MOTE_MAX_INLINE_MEDIA_BYTES` (default `262144`; larger inline media offloaded to `artifacts/media/`, `0` keeps all inline) and `MOTE_MAX_MEDIA_BYTES` (default `0` = no limit)
 - `MOTE_LAZY_TOOLS` (`1`/`true` enables lazy tool discovery)
 - `MOTE_WORKER_IDLE_MS` (default `300000`; `0` disables idle reaping of persistent tool workers)
 - `MOTE_WORKER_LIMIT` (default `64`; `0` disables the pool size cap)
+- `MOTE_WORKER_INSTANCES` (default `1`; max concurrent persistent workers per manifest, extra instances spawn on demand when calls overlap; `0` allows one per concurrent call)
 - `MOTE_SESSION_CACHE_LIMIT` (default `128`; `0` disables the in-memory session cache)
 - `MOTE_JOBS_IDLE_MS` (default `600000`; `0` disables idle runner exit)
 - `MOTE_JOBS_START_RETRIES` (default `3`; retries transient Windows `Win32_Process.Create returned 8` startup failures; `0` disables retries)
@@ -83,7 +87,7 @@ Instead of HTTP, configure `provider_process` (command + optional `args`, `env`,
 
 `arguments` may be a JSON object or a JSON string. `{"type":"error","message":"..."}` or a nonzero exit returns an error; transient spawn/exit failures retry per `max_retries` before any text is emitted. See `examples/provider-echo.js`. When `provider_process` is set, HTTP `base_url`/`api_key` are ignored; NDJSON stdout lines are parsed as they arrive so `text_delta` streams live, and the child process tree is killed on timeout or protocol errors.
 
-`examples/provider-anthropic.js` is a dependency-free adapter for the Anthropic Messages streaming API. Configure it as `provider_process` with `command: "node"`, `args: ["examples/provider-anthropic.js"]` and env `ANTHROPIC_API_KEY` (or `MOTE_ANTHROPIC_API_KEY`), optional `ANTHROPIC_BASE_URL` (default `https://api.anthropic.com`), `ANTHROPIC_VERSION` (default `2023-06-01`) and `ANTHROPIC_MAX_TOKENS` (default `4096`). It translates OpenAI-style system/user/assistant/tool messages and tool definitions to Anthropic `system`/`messages`/`tools`, streams `text_delta`, buffers `tool_use` input JSON into `tool_call` events, and maps tool results back for multi-turn tool use.
+`examples/provider-anthropic.js` is a dependency-free adapter for the Anthropic Messages streaming API. Configure it as `provider_process` with `command: "node"`, `args: ["examples/provider-anthropic.js"]` and env `ANTHROPIC_API_KEY` (or `MOTE_ANTHROPIC_API_KEY`), optional `ANTHROPIC_BASE_URL` (default `https://api.anthropic.com`), `ANTHROPIC_VERSION` (default `2023-06-01`) and `ANTHROPIC_MAX_TOKENS` (default `4096`). It translates OpenAI-style system/user/assistant/tool messages (including `image_url` blocks as Anthropic base64 images, with audio/file blocks summarized as text) and tool definitions to Anthropic `system`/`messages`/`tools`, streams `text_delta`, buffers `tool_use` input JSON into `tool_call` events, and maps tool results back for multi-turn tool use.
 
 Provider retries transient failures (connection errors, timeouts, HTTP 429/5xx) with exponential backoff, only before any text was streamed. `max_context_messages` (default `0` = unlimited) trims the API view to recent messages without dropping an orphan tool result; stored sessions keep the full transcript.
 
@@ -93,6 +97,7 @@ Environment API keys are trimmed of surrounding whitespace and quotes (PowerShel
 
 ```sh
 mote run --session demo "hello"
+mote run --session demo --image photo.png "describe this image"
 mote chat --session demo
 mote serve
 mote sessions
@@ -100,12 +105,13 @@ mote tools
 mote job '{"operation":"start","command":"echo hi"}'
 ```
 
-`run`/`chat` stream answer text to stdout; tool activity goes to stderr.
+`run`/`chat` stream answer text to stdout; tool activity goes to stderr. `run` accepts repeatable `--image FILE`, `--audio FILE` and `--file FILE` flags, sending the files as media content blocks (prompt text may be omitted when media is supplied).
 `serve` is mote's own JSONL protocol (not OpenAI/MCP): it reads one JSON request per line from stdin and writes one JSON object per line to stdout. Multiple sessions may send concurrently; turns for the same session run strictly in arrival order, while turns for different sessions run in parallel. Management requests are handled without waiting for running turns.
 
 ```json
 {"type":"hello","id":1}
 {"type":"send","id":2,"session":"demo","text":"hello"}
+{"type":"send","id":15,"session":"demo","text":"describe","media":[{"type":"image","mime_type":"image/png","data":"<base64>"}]}
 {"type":"cancel","id":3,"target":2}
 {"type":"cancel","id":4,"session":"demo"}
 {"type":"list_sessions","id":5}
@@ -122,10 +128,10 @@ mote job '{"operation":"start","command":"echo hi"}'
 
 `hello` (or `ping`) returns protocol metadata:
 ```json
-{"type":"hello","id":1,"protocol":1,"version":"0.3.51","capabilities":["send","hello","cancel","list_sessions","list_tools","inspect","rename","delete","export","mount","unmount","reload"]}
+{"type":"hello","id":1,"protocol":1,"version":"0.4.0","capabilities":["send","hello","cancel","list_sessions","list_tools","inspect","rename","delete","export","mount","unmount","reload"]}
 ```
 
-For `send`, events are `text_delta`, `tool_call`, `tool_progress`, `tool_result`, then `done` or `error`, each carrying the request `id` and `session`. `cancel` matches an in-flight or queued send by `target` (the send request's `id`) and/or `session`; it replies with `{"type":"cancelled","id":...,"count":N}` and the aborted send ends with an `error` whose `message` is `"cancelled"` and `cancelled: true`. Cancellation is cooperative: provider streams check between chunks, process/persistent/MCP tools terminate, and a transcript interrupted mid-tool still records cancelled tool results so the next turn stays valid.
+For `send`, events are `text_delta`, `tool_call`, `tool_progress`, `tool_result`, then `done` or `error`, each carrying the request `id` and `session`. `text` is optional when `media` blocks are supplied; blocks are `image`, `audio`, or `file` with `mime_type` plus inline base64 `data` or an `artifact` path restricted to a single file directly under `artifacts/media/` (put text in `text`, not in `media`). Inline media larger than `max_inline_media_bytes` is written under `<home>/artifacts/media/` and referenced from the message's `content_parts`; text-only messages keep the existing string `content` JSONL format. HTTP providers receive OpenAI-compatible content arrays (`text`, `image_url`, `input_audio`, `file` data URLs); `provider-anthropic.js` converts image blocks (including image blocks in tool results) to Anthropic base64 images and summarizes audio/file blocks as text. `cancel` matches an in-flight or queued send by `target` (the send request's `id`) and/or `session`; it replies with `{"type":"cancelled","id":...,"count":N}` and the aborted send ends with an `error` whose `message` is `"cancelled"` and `cancelled: true`. Cancellation is cooperative: provider streams check between chunks, process/persistent/MCP tools terminate, and a transcript interrupted mid-tool still records cancelled tool results so the next turn stays valid.
 
 `list_sessions` keeps the legacy `sessions: [id]` array and adds `details: [{id,title,updated_at,message_count}]` (title falls back to the first user message when unset). `rename` can update `title` and/or move the session file to `new_session`; `delete` removes the session and metadata; `export` returns `{type:"export", session, title, updated_at, message_count, messages}`. Management requests reply with `tools`, `sessions`, `context`, `renamed`, `deleted`, `export`, `reloaded` or `error`. Protocol version is currently `1`; the machine-readable v1 schema is in `docs/serve-protocol.schema.json`.
 
@@ -158,19 +164,19 @@ node scripts/generate-protocol-types.js --check
 
 `node examples/http-bridge.js [port]` wraps a local `mote serve` child process with a small HTTP/SSE adapter (default `127.0.0.1:8787`; use port `0` for an ephemeral port, printed as the bound URL on startup):
 
-- `GET /health`, `GET /tools`, `GET /sessions`
+- `GET /health`, `GET /tools`, `GET /sessions`, `GET /artifacts/media/<file>` (authenticated raw artifact bytes with MIME sniffed from the extension; the real path must stay inside `<home>/artifacts/media/`)
 - `POST /inspect` with `{session, prompt}`
 - `POST /cancel` with `{target?, session?}`
 - `POST /sessions/rename` with `{session, title?, new_session?}`
 - `POST /sessions/delete` with `{session}`
 - `POST /sessions/export` with `{session}`
-- `POST /send` with `{session, text}` → `text/event-stream` forwarding `tool_call`, `tool_progress`, `tool_result`, `text_delta`, `done` / `error`
+- `POST /send` with `{session, text?, media?}` → `text/event-stream` forwarding `tool_call`, `tool_progress`, `tool_result`, `text_delta`, `done` / `error`
 
 Environment: `MOTE_BRIDGE_TOKEN` (optional bearer token required for all endpoints except `/health`; compared timing-safely, or read from `MOTE_BRIDGE_TOKEN_FILE`), `MOTE_BRIDGE_HOST` (bind host, default `127.0.0.1`; warns if non-loopback without a token), `MOTE_BRIDGE_HEARTBEAT_MS` (SSE keep-alive comment interval, default `15000`, `0` disables), `MOTE_BRIDGE_MAX_BODY_BYTES` (request body limit, default 4 MiB; `0` disables, oversized requests get `413`), `MOTE_BIN` (override binary path). JSON responses include `cache-control: no-store` and `x-content-type-options: nosniff`. Client disconnects cancel the corresponding turn; this is a local example, so add TLS at a reverse proxy before exposing it beyond localhost.
 
 ### Rune desktop and Android client
 
-`examples/mote-chat-rune/` is a separate Rune workspace (not part of the root Cargo package) that provides a native desktop window and Android app over the HTTP bridge: with the abus Rune visual shell: frameless acrylic desktop window with title pill and floating sidebar, conversation search, New chat with per-session drafts, accent/assistant chat bubbles, expandable tool Activity card, floating composer, Copy/Copied, error Dismiss and Retry/Regenerate, cancel, and transcript loading/streaming over the bridge. On Windows run `node examples/http-bridge.js` then `cargo run --manifest-path examples/mote-chat-rune/Cargo.toml`; set `MOTE_BRIDGE_URL` / `MOTE_BRIDGE_TOKEN` if needed. On Android build with `rune android build --abi arm64-v8a` and connect over localhost using `adb reverse tcp:8787 tcp:8787`; see `examples/mote-chat-rune/README.md`. The repeatable Windows headless smoke test is `node examples/mote-chat-rune/scripts/e2e-smoke.js` (also available via the manual `Rune Smoke` workflow) and asserts real `mote serve` + `http-bridge.js` send, history and cancel flows in the rendered Rune tree. The repeatable Android APK check is `node examples/mote-chat-rune/scripts/android-apk-check.js` (also available via the manual `Android APK` workflow): it installs SHA-256-pinned Kotlin 2.5.0 compiler jars, installs the pinned Rune CLI when needed, runs `rune android build --abi arm64-v8a`, and verifies contents, manifest metadata and v2/v3 signatures with `jar`, `aapt2` and `apksigner.jar`. Rune is pre-release and pinned to an upstream git revision in that workspace; the root `mote` binary and release workflow do not depend on it.
+`examples/mote-chat-rune/` is a separate Rune workspace (not part of the root Cargo package) that provides a native desktop window and Android app over the HTTP bridge with the abus Rune visual shell: acrylic desktop window with native minimize/maximize/close controls, title pill and floating sidebar, conversation search, multi-session switching with background turns and per-session drafts, New chat, session rename/delete, a Settings session (sidebar/titlebar entry with OpenCode-style Back to chat/search rail and Appearance/Chat/API/Connection/About pages, persisted theme/accent/Enter-sends/follow and API type/Base URL/API key/Model fields, compact stacked layout on narrow widths), accent user bubbles and plain Markdown assistant replies, image attachments (native picker, drag/drop, clipboard paste, thumbnail preview/remove, media-only or captioned sends, sent thumbnails, and history loading where artifact images are fetched from the bridge), an OpenCode-style activity timeline (summary grammar, nested rail, 28pt tool rows), and a floating rounded composer, Copy/Copied, error Dismiss and Retry/Regenerate, cancel, and transcript loading/streaming over the bridge (Copy chat and the refresh button were removed to match the design). On Windows run `node examples/http-bridge.js` then `cargo run --manifest-path examples/mote-chat-rune/Cargo.toml`; set `MOTE_BRIDGE_URL` / `MOTE_BRIDGE_TOKEN` if needed. On Android build with `rune android build --abi arm64-v8a` and connect over localhost using `adb reverse tcp:8787 tcp:8787`; see `examples/mote-chat-rune/README.md`. The repeatable Windows headless smoke test is `node examples/mote-chat-rune/scripts/e2e-smoke.js` (also available via the manual `Rune Smoke` workflow) and asserts real `mote serve` + `http-bridge.js` send, history, cancel and concurrent multi-session flows in the rendered Rune tree. The repeatable Android APK check is `node examples/mote-chat-rune/scripts/android-apk-check.js` (also available via the manual `Android APK` workflow): it installs SHA-256-pinned Kotlin 2.5.0 compiler jars, installs the pinned Rune CLI when needed, runs `rune android build --abi arm64-v8a`, and verifies contents, manifest metadata and v2/v3 signatures with `jar`, `aapt2` and `apksigner.jar`. Rune is pre-release and pinned to an upstream git revision in that workspace; the root `mote` binary and release workflow do not depend on it.
 
 ## Dynamic mounting
 
@@ -200,18 +206,18 @@ Drop `*.tool.json` into an extension directory (searched recursively, depth 2):
 Contract:
 
 - stdin: one JSON object with the model's arguments
-- stdout: result text (UTF-8)
+- stdout: result text (UTF-8); to return media, print a JSON envelope `{"mote_content":[...]}` containing `ContentBlock`s (`text`, `image`, `audio`, `file` with `mime_type` and base64 `data` or `artifact`) — core splits text from media, stores tool `content_parts`, and sends OpenAI-compatible content blocks to the provider
 - exit code `0` = success; nonzero stderr/stdout becomes a tool error
 - optional `env`, `inherit_env`, `cwd`, `dangerous`
 - optional `progress_stderr: true`: for one-shot tools, stream non-empty stderr lines as `AgentEvent::ToolProgress` / serve `tool_progress` events while the process runs; stderr is still kept for failure diagnostics.
-- optional `persistent: true`: keep one long-lived worker process and exchange NDJSON lines — request `{"arguments": {...}}`, response `{"result": "..."}` or `{"error": "..."}`, and optional `{"progress": "..."}` lines emitted before the final response; the worker exits on stdin EOF. Calls reuse the same process (serialized per worker), normal tool errors are not retried, transport failures reconnect once, and `timeout_ms: 0` waits without a timeout. The pooled workers are capped at 64 with LRU idle eviction and are reaped after `MOTE_WORKER_IDLE_MS` (default 5 minutes; `0` disables reaping). Progress lines surface as `AgentEvent::ToolProgress` / serve `tool_progress` events. Example: `echo-worker.tool.json` + `echo-worker.js`.
+- optional `persistent: true`: keep long-lived worker processes and exchange NDJSON lines — request `{"arguments": {...}}`, response `{"result": "..."}` or `{"error": "..."}`, and optional `{"progress": "..."}` lines emitted before the final response; workers exit on stdin EOF. Calls reuse an idle worker (serialized per worker); overlapping calls spawn extra workers up to `MOTE_WORKER_INSTANCES` (default 1; `0` = one per concurrent call) and queue on the least recently used worker otherwise. Normal tool errors are not retried, transport failures reconnect once, and `timeout_ms: 0` waits without a timeout. The pooled workers are capped at 64 (`MOTE_WORKER_LIMIT`; `0` disables the cap) with LRU idle eviction and are reaped after `MOTE_WORKER_IDLE_MS` (default 5 minutes; `0` disables reaping). Progress lines surface as `AgentEvent::ToolProgress` / serve `tool_progress` events. Example: `echo-worker.tool.json` + `echo-worker.js`; `examples/devtools` runs `read_file`, `write_file` and `sh` as persistent workers (much lower per-call latency than spawning a process each call); `read_file` returns text for text files and a `mote_content` image block for PNG/JPEG/GIF/WebP files.
 - secret-looking environment variables are stripped unless listed in `inherit_env`
 - tool names `job`, `tool_find` and the `mcp__` prefix are reserved
 - `timeout_ms` defaults to config `tool_timeout_ms` (30 s)
 
 When one assistant turn emits multiple tool calls, independent calls run concurrently and their results are stored and emitted in the original call order. Batches containing `tool_find` stay sequential so lazy tool activation remains deterministic.
 
-Examples in `examples/`: `echo.tool.json` + `echo.js` (basic contract), `echo-worker.tool.json` + `echo-worker.js` (persistent worker contract), `memory.tool.json` + `memory.js` (a small JSON-file long-term memory extension, no core changes), `devtools/` (`read_file`, `write_file`, `sh` backed by `devtools.js`), `subagent/` (`subagent.tool.json` + `subagent.js`: run a child `mote run` turn in an isolated session), `provider-echo.js` + `provider-anthropic.js` (external provider process examples), `http-bridge.js` (local HTTP/SSE adapter around `mote serve`), `mote-chat-rune/` (separate Rune desktop + Android client workspace over the HTTP bridge), `serve-client.js` + `.d.ts` (Node SDK example), and `packages/hello/` (versioned extension package example).
+Examples in `examples/`: `echo.tool.json` + `echo.js` (basic contract), `echo-worker.tool.json` + `echo-worker.js` (persistent worker contract), `memory.tool.json` + `memory.js` (a small JSON-file long-term memory extension, no core changes), `devtools/` (`read_file`, `write_file`, `sh` backed by `devtools.js`; persistent workers; Windows `sh` prefers `pwsh` when on PATH, falls back to `powershell.exe`, keeps one PowerShell host alive across worker calls (`MOTE_SHELL_PERSISTENT=0` restores per-call spawn, `MOTE_SHELL` overrides the shell)), `subagent/` (`subagent.tool.json` + `subagent.js`: run a child `mote run` turn in an isolated session), `provider-echo.js` + `provider-anthropic.js` (external provider process examples), `http-bridge.js` (local HTTP/SSE adapter around `mote serve`), `mote-chat-rune/` (separate Rune desktop + Android client workspace over the HTTP bridge), `serve-client.js` + `.d.ts` (Node SDK example), and `packages/hello/` (versioned extension package example).
 
 ### External sub-agents
 
@@ -241,7 +247,7 @@ Each hook gets sanitized environment plus `MOTE_HOME` and `MOTE_SESSION`; `timeo
 
 ## MCP
 
-Configure `mcp_servers` in `config.json`. On startup the agent handshakes each server, lists its tools, and registers them as `mcp__<server>__<tool>`. Sessions are kept alive per server and reused across calls (a transport failure evicts the session and reconnects once; server-reported tool/JSON-RPC errors do not replay the call); processes are killed when the agent exits. MCP servers get the sanitized environment: explicit `env` entries plus non-secret inherited variables; secret-looking inherited variables (`KEY`, `TOKEN`, `SECRET`, `PASSWORD`, `AUTH`, ...) are stripped unless listed in `inherit_env`. `notifications/progress` messages from `tools/call` surface as `AgentEvent::ToolProgress` / serve `tool_progress` events. Missing/failed servers print a warning and do not block the agent; `reload` in `serve` re-discovers tools.
+Configure `mcp_servers` in `config.json`. On startup the agent handshakes each server, lists its tools, and registers them as `mcp__<server>__<tool>`. Sessions are kept alive per server and reused across calls (a transport failure evicts the session and reconnects once; server-reported tool/JSON-RPC errors do not replay the call); processes are killed when the agent exits. MCP servers get the sanitized environment: explicit `env` entries plus non-secret inherited variables; secret-looking inherited variables (`KEY`, `TOKEN`, `SECRET`, `PASSWORD`, `AUTH`, ...) are stripped unless listed in `inherit_env`. `notifications/progress` messages from `tools/call` surface as `AgentEvent::ToolProgress` / serve `tool_progress` events. MCP `text`, `image` and `audio` tool-result blocks are preserved: media becomes tool `content_parts` (with the same inline/artifact rules) and provider content arrays. Missing/failed servers print a warning and do not block the agent; `reload` in `serve` re-discovers tools.
 
 ## Background jobs
 
@@ -343,21 +349,21 @@ MOTE_TARGET=x86_64-apple-darwin bash scripts/package.sh
 Pushing a `v*` tag runs the Release workflow: an early `verify-version` job runs `scripts/verify-release-tag.js`, pinned `cargo-audit`, pinned `cargo-deny` (`cargo deny --locked check all`), pinned `cargo-machete` and pinned `cargo-semver-checks` (with full git history and Rust 1.101.0) and blocks packaging unless the tag matches `Cargo.toml`, `Cargo.lock` and `CHANGELOG.md`, the dependency audit/policy passes, dependencies are all used and the API is SemVer-compatible; then it builds and packages Linux x64, Windows x64 and macOS arm64/x64, attests build provenance for each archive/checksum, verifies every SHA-256 checksum, generates a CycloneDX 1.5 SBOM (`mote-v<version>-sbom.cdx.json`) from `cargo metadata` and includes it in `SHA256SUMS`, writes and attests the combined `SHA256SUMS` asset and attests the SBOM, runs `scripts/verify-release.js` (SHA256SUMS + sidecar checksums, SBOM validation, `gh attestation verify` for all four archives, `.sha256` sidecars, SBOM and `SHA256SUMS`, rejects unexpected unverified files, and runs extraction/smoke checks including Linux `mote --version`; Windows `package.ps1` also extracts and runs `mote.exe --version`, and macOS packaging extracts/runs the host-architecture `mote --version` before upload), and publishes the archives, SBOM and checksums as GitHub Release assets. Verify downloaded assets with `sha256sum -c SHA256SUMS` and/or:
 
 ```sh
-gh release download v0.3.51 -R Yoimiya-Naganohara/mote -D release-artifacts
-node scripts/verify-release.js release-artifacts --version v0.3.51
+gh release download v0.4.0 -R Yoimiya-Naganohara/mote -D release-artifacts
+node scripts/verify-release.js release-artifacts --version v0.4.0
 ```
 
 ```sh
-gh attestation verify mote-v0.3.51-x86_64-unknown-linux-gnu.tar.gz -R Yoimiya-Naganohara/mote
-gh attestation verify mote-v0.3.51-sbom.cdx.json -R Yoimiya-Naganohara/mote
+gh attestation verify mote-v0.4.0-x86_64-unknown-linux-gnu.tar.gz -R Yoimiya-Naganohara/mote
+gh attestation verify mote-v0.4.0-sbom.cdx.json -R Yoimiya-Naganohara/mote
 ```
 
 Install a published release binary into `<home>/bin` (`~/.mote/bin`), verifying the release SHA-256 automatically:
 
 ```sh
 node scripts/install.js                                       # latest GitHub release
-node scripts/install.js --version v0.3.51                     # specific tag
-node scripts/install.js --version v0.3.51 --verify-attestation # require gh attestation verify
+node scripts/install.js --version v0.4.0                     # specific tag
+node scripts/install.js --version v0.4.0 --verify-attestation # require gh attestation verify
 node scripts/install.js --sbom-dir ./sbom --verify-attestation # also download + verify SBOM
 node scripts/install.js --dir ./bin --force                   # custom directory / overwrite
 ```
@@ -376,4 +382,4 @@ Packaging scripts sign release binaries only when the corresponding environment 
 
 ## Scope / next steps
 
-This is the 0.3.x line: core loop, sessions, manifest tools (including persistent workers), MCP, hooks, artifact offload, background jobs, CLI and serve protocol. Deliberately absent: UI, built-in memory/RAG (the `examples/memory.*` extension shows the intended path), workflow graphs, permissions/sandbox, provider-specific auth beyond OpenAI-compatible bearer. Add those as separate extensions/clients rather than in the core.
+This is the 0.4.x line: core loop, sessions, manifest tools (including persistent workers), MCP, hooks, artifact offload, multimodal content blocks, background jobs, CLI and serve protocol. Deliberately absent: UI, built-in memory/RAG (the `examples/memory.*` extension shows the intended path), workflow graphs, permissions/sandbox, provider-specific auth beyond OpenAI-compatible bearer. Add those as separate extensions/clients rather than in the core.

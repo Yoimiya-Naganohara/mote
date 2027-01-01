@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use super::client::{McpError, McpSession};
+use super::client::{McpError, McpSession, McpToolOutput};
 use crate::cancel::CANCELLED;
 use crate::config::McpServerConfig;
 
@@ -243,6 +243,17 @@ impl McpPool {
         on_progress: &mut dyn FnMut(&str),
         should_cancel: &dyn Fn() -> bool,
     ) -> Result<String, String> {
+        self.call_tool_content_cancellable(registered, arguments, on_progress, should_cancel)
+            .map(|output| output.display_text())
+    }
+
+    pub fn call_tool_content_cancellable(
+        &self,
+        registered: &McpTool,
+        arguments: &Value,
+        on_progress: &mut dyn FnMut(&str),
+        should_cancel: &dyn Fn() -> bool,
+    ) -> Result<McpToolOutput, String> {
         let server = self
             .server(&registered.server)
             .ok_or_else(|| format!("MCP server `{}` is not configured", registered.server))?;

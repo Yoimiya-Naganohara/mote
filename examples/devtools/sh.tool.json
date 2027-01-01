@@ -1,6 +1,6 @@
 {
   "name": "sh",
-  "description": "Run a shell command and return combined stdout/stderr. Windows uses PowerShell (powershell.exe), Unix /bin/sh; set MOTE_SHELL (or legacy TINY_AGENT_SHELL) to override. Optional cwd and timeout_ms (default 20000).",
+  "description": "Run a shell command and return combined stdout/stderr. Windows uses pwsh (PowerShell 7) when available, otherwise powershell.exe; Unix /bin/sh. Set MOTE_SHELL (or legacy TINY_AGENT_SHELL) to override. In persistent worker mode a Windows PowerShell host stays alive across calls (set MOTE_SHELL_PERSISTENT=0 to spawn per call). Optional cwd and timeout_ms (default 20000).",
   "dangerous": true,
   "parameters": {
     "type": "object",
@@ -12,5 +12,6 @@
     "required": ["command"]
   },
   "command": "node",
-  "args": ["examples/devtools/devtools.js", "sh"]
+  "args": ["examples/devtools/devtools.js", "sh", "--worker"],
+  "persistent": true
 }

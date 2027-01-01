@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 
 use crate::cancel::CANCELLED;
 use crate::config::McpServerConfig;
+use crate::content::ContentBlock;
 
 const DEFAULT_TIMEOUT_MS: u64 = 30_000;
 const PROTOCOL_VERSION: &str = "2025-11-25";
@@ -37,6 +38,31 @@ pub struct McpSession {
     stdin: ChildStdin,
     lines: mpsc::Receiver<Option<String>>,
     next_id: u64,
+}
+
+/// Text and media content returned by an MCP tool call.
+#[derive(Clone, Debug, Default)]
+pub struct McpToolOutput {
+    pub text: String,
+    pub media: Vec<ContentBlock>,
+}
+
+impl McpToolOutput {
+    pub fn display_text(&self) -> String {
+        let mut parts = Vec::new();
+        if !self.text.trim().is_empty() {
+            parts.push(self.text.clone());
+        }
+        for block in &self.media {
+            parts.push(match block {
+                ContentBlock::Image { .. } => String::from("[image]"),
+                ContentBlock::Audio { .. } => String::from("[audio]"),
+                ContentBlock::File { .. } => String::from("[file]"),
+                ContentBlock::Text { text } => text.clone(),
+            });
+        }
+        parts.join("\n")
+    }
 }
 
 impl Drop for McpSession {
@@ -291,24 +317,24 @@ impl McpSession {
         arguments: &Value,
         on_progress: &mut dyn FnMut(&str),
         should_cancel: Option<&dyn Fn() -> bool>,
-    ) -> Result<String, McpError> {
+    ) -> Result<McpToolOutput, McpError> {
         let result = self.request(
             "tools/call",
             json!({ "name": name, "arguments": arguments }),
             Some(on_progress),
             should_cancel,
         )?;
-        let text = content_text(&result);
+        let mut output = content_output(&result);
+        let text = output.display_text();
         if result.get("isError").and_then(Value::as_bool) == Some(true) {
             return Err(McpError::Remote(format!(
                 "MCP tool `{name}` returned an error: {text}"
             )));
         }
         if text.trim().is_empty() {
-            Ok(result.to_string())
-        } else {
-            Ok(text)
+            output.text = result.to_string();
         }
+        Ok(output)
     }
 }
 
@@ -339,21 +365,45 @@ fn progress_text(params: Option<&Value>) -> Option<String> {
     }
 }
 
-fn content_text(result: &Value) -> String {
+fn content_output(result: &Value) -> McpToolOutput {
     let Some(blocks) = result.get("content").and_then(Value::as_array) else {
-        return String::new();
+        return McpToolOutput::default();
     };
-    let mut parts = Vec::new();
+    let mut output = McpToolOutput::default();
+    let mut text_parts = Vec::new();
     for block in blocks {
         match block.get("type").and_then(Value::as_str) {
             Some("text") => {
                 if let Some(text) = block.get("text").and_then(Value::as_str) {
-                    parts.push(text.to_owned());
+                    text_parts.push(text.to_owned());
                 }
             }
-            Some(kind) => parts.push(format!("[{kind}]")),
+            Some("image") => {
+                if let Some(data) = block.get("data").and_then(Value::as_str) {
+                    let mime = block
+                        .get("mimeType")
+                        .and_then(Value::as_str)
+                        .unwrap_or("image/png");
+                    output.media.push(ContentBlock::image(mime, data));
+                } else {
+                    text_parts.push(String::from("[image]"));
+                }
+            }
+            Some("audio") => {
+                if let Some(data) = block.get("data").and_then(Value::as_str) {
+                    let mime = block
+                        .get("mimeType")
+                        .and_then(Value::as_str)
+                        .unwrap_or("audio/wav");
+                    output.media.push(ContentBlock::audio(mime, data));
+                } else {
+                    text_parts.push(String::from("[audio]"));
+                }
+            }
+            Some(kind) => text_parts.push(format!("[{kind}]")),
             None => {}
         }
     }
-    parts.join("\n")
+    output.text = text_parts.join("\n");
+    output
 }

@@ -7,6 +7,8 @@ use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
 
+use crate::content::ContentBlock;
+
 const SESSION_CACHE_LIMIT: usize = 128;
 const SESSION_CACHE_LIMIT_ENV: &str = "SESSION_CACHE_LIMIT";
 
@@ -37,6 +39,10 @@ pub struct StoredMessage {
     pub role: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub content: Option<String>,
+    /// Media content blocks (image/audio/file, plus optional text blocks). Text-only
+    /// messages leave this empty for backward-compatible JSONL.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub content_parts: Vec<ContentBlock>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_call_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -52,6 +58,7 @@ impl StoredMessage {
         Self {
             role: String::from("user"),
             content: Some(text.to_owned()),
+            content_parts: Vec::new(),
             tool_call_id: None,
             name: None,
             tool_calls: None,
@@ -59,10 +66,17 @@ impl StoredMessage {
         }
     }
 
+    pub fn user_with_parts(text: &str, content_parts: Vec<ContentBlock>) -> Self {
+        let mut message = Self::user(text);
+        message.content_parts = content_parts;
+        message
+    }
+
     pub fn assistant(content: Option<String>, tool_calls: Vec<ToolCall>) -> Self {
         Self {
             role: String::from("assistant"),
             content,
+            content_parts: Vec::new(),
             tool_call_id: None,
             name: None,
             tool_calls: if tool_calls.is_empty() {
@@ -75,9 +89,19 @@ impl StoredMessage {
     }
 
     pub fn tool(call_id: &str, name: &str, content: String) -> Self {
+        Self::tool_with_parts(call_id, name, content, Vec::new())
+    }
+
+    pub fn tool_with_parts(
+        call_id: &str,
+        name: &str,
+        content: String,
+        content_parts: Vec<ContentBlock>,
+    ) -> Self {
         Self {
             role: String::from("tool"),
             content: Some(content),
+            content_parts,
             tool_call_id: Some(call_id.to_owned()),
             name: Some(name.to_owned()),
             tool_calls: None,

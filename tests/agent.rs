@@ -10,6 +10,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use mote::agent::{Agent, AgentEvent, EventSink};
 use mote::cancel::{CANCELLED, CancelToken};
 use mote::config::Config;
+use mote::content::ContentBlock;
 use mote::store::SessionStore;
 use serde_json::{Value, json};
 
@@ -609,6 +610,170 @@ fn agent_runs_a_tool_round_and_persists_the_transcript() {
     assert!(stored[1].tool_calls.is_some());
     assert_eq!(stored[2].role, "tool");
     assert_eq!(stored[3].content.as_deref(), Some("final answer"));
+    server.join().expect("mock server");
+    let _ = fs::remove_dir_all(&home);
+}
+
+#[test]
+fn agent_sends_media_blocks_and_offloads_large_inline_media() {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind mock provider");
+    let port = listener.local_addr().unwrap().port();
+    let server = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().expect("accept");
+        let request = read_request(&mut stream);
+        let messages = request["messages"].as_array().expect("messages");
+        let last = messages.last().expect("user message");
+        assert_eq!(last["role"], "user");
+        let content = last["content"].as_array().expect("content blocks");
+        assert_eq!(content[0]["type"], "text");
+        assert_eq!(content[0]["text"], "describe this");
+        assert_eq!(content[1]["type"], "image_url");
+        assert_eq!(
+            content[1]["image_url"]["url"],
+            "data:image/png;base64,aGVsbG8="
+        );
+        respond(
+            &mut stream,
+            "data: {\"choices\":[{\"delta\":{\"content\":\"seen\"}}]}\n\ndata: [DONE]\n\n",
+        );
+    });
+    let home = temp_dir();
+    let config = Config {
+        base_url: format!("http://127.0.0.1:{port}"),
+        model: String::from("test-model"),
+        api_key: String::from("test-key"),
+        max_inline_media_bytes: 4,
+        ..Config::default()
+    };
+    let agent = Agent::new(config, home.clone()).expect("agent");
+    let mut sink = CollectSink::default();
+    let answer = agent
+        .run_turn_with_parts(
+            "media",
+            "describe this",
+            vec![ContentBlock::image("image/png", "aGVsbG8=")],
+            &mut sink,
+        )
+        .expect("run turn");
+    assert_eq!(answer, "seen");
+    let stored = SessionStore::new(&home).load("media").expect("load");
+    assert_eq!(stored.len(), 2);
+    assert_eq!(stored[0].content.as_deref(), Some("describe this"));
+    assert_eq!(stored[0].content_parts.len(), 1);
+    let mote::content::ContentBlock::Image {
+        data,
+        artifact,
+        mime_type,
+        ..
+    } = &stored[0].content_parts[0]
+    else {
+        panic!("expected image block");
+    };
+    assert!(data.is_none());
+    assert_eq!(mime_type, "image/png");
+    let artifact = artifact.as_deref().expect("artifact reference");
+    assert!(artifact.starts_with("artifacts/media/"));
+    assert_eq!(
+        fs::read(home.join(artifact)).expect("artifact bytes"),
+        b"hello"
+    );
+    server.join().expect("mock server");
+    let _ = fs::remove_dir_all(&home);
+}
+
+#[test]
+fn agent_tool_content_envelope_sends_image_to_provider() {
+    if !node_available() {
+        return;
+    }
+    let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind mock provider");
+    let port = listener.local_addr().unwrap().port();
+    let server = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().expect("accept first");
+        let first = read_request(&mut stream);
+        let tool_names: Vec<&str> = first["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|tool| tool["function"]["name"].as_str())
+            .collect();
+        assert!(tool_names.contains(&"read_image"), "{tool_names:?}");
+        respond(
+            &mut stream,
+            concat!(
+                "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_img\",\"function\":{\"name\":\"read_image\",\"arguments\":\"{}\"}}]}}]}\n\n",
+                "data: [DONE]\n\n"
+            ),
+        );
+        let (mut stream, _) = listener.accept().expect("accept second");
+        let second = read_request(&mut stream);
+        let messages = second["messages"].as_array().expect("messages");
+        let tool = messages.last().expect("tool message");
+        assert_eq!(tool["role"], "tool");
+        let content = tool["content"].as_array().expect("tool content blocks");
+        assert_eq!(content[0]["type"], "text");
+        assert_eq!(content[0]["text"], "read ok");
+        assert_eq!(content[1]["type"], "image_url");
+        assert_eq!(
+            content[1]["image_url"]["url"],
+            "data:image/png;base64,aGVsbG8="
+        );
+        respond(
+            &mut stream,
+            "data: {\"choices\":[{\"delta\":{\"content\":\"saw image\"}}]}\n\ndata: [DONE]\n\n",
+        );
+    });
+    let home = temp_dir();
+    let extensions = home.join("extensions");
+    fs::create_dir_all(&extensions).unwrap();
+    let script = r#"let s='';process.stdin.on('data',c=>s+=c).on('end',()=>{process.stdout.write(JSON.stringify({mote_content:[{type:'text',text:'read ok'},{type:'image',mime_type:'image/png',data:'aGVsbG8='}]}))})"#;
+    fs::write(
+        extensions.join("read_image.tool.json"),
+        json!({
+            "name": "read_image",
+            "description": "Read image test",
+            "command": "node",
+            "args": ["-e", script],
+            "parameters": { "type": "object", "properties": {} }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let config = Config {
+        base_url: format!("http://127.0.0.1:{port}"),
+        model: String::from("test-model"),
+        api_key: String::from("test-key"),
+        extensions: vec![extensions.to_string_lossy().into_owned()],
+        ..Config::default()
+    };
+    let agent = Agent::new(config, home.clone()).expect("agent");
+    let mut sink = CollectSink::default();
+    let answer = agent
+        .run_turn("tool-media", "show it", &mut sink)
+        .expect("run turn");
+    assert_eq!(answer, "saw image");
+    assert!(
+        sink.events
+            .iter()
+            .any(|(kind, value)| kind == "result" && value.contains("[image]")),
+        "tool result event should mention the image: {:?}",
+        sink.events
+    );
+    let stored = SessionStore::new(&home)
+        .load("tool-media")
+        .expect("load session");
+    assert_eq!(stored.len(), 4);
+    assert_eq!(stored[2].role, "tool");
+    assert_eq!(stored[2].content.as_deref(), Some("read ok"));
+    assert_eq!(stored[2].content_parts.len(), 1);
+    let ContentBlock::Image {
+        mime_type, data, ..
+    } = &stored[2].content_parts[0]
+    else {
+        panic!("expected tool image block");
+    };
+    assert_eq!(mime_type, "image/png");
+    assert_eq!(data.as_deref(), Some("aGVsbG8="));
     server.join().expect("mock server");
     let _ = fs::remove_dir_all(&home);
 }

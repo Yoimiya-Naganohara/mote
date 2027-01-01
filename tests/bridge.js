@@ -22,10 +22,17 @@ process.stdin.on('end', () => {
   try { request = JSON.parse(input); } catch {}
   const messages = request.messages || [];
   const last = [...messages].reverse().find((message) => message.role === 'user');
-  const text = String((last && last.content) || '');
+  const content = last && last.content;
+  const text = Array.isArray(content)
+    ? content.filter((block) => block && block.type === 'text').map((block) => block.text || '').join('\\n')
+    : String(content || '');
+  const hasImage = Array.isArray(content) && content.some((block) => block && block.type === 'image_url');
   if (text.includes('slow')) {
     process.stdout.write(JSON.stringify({ type: 'text_delta', text: 'tick' }) + '\\n');
     setInterval(() => {}, 1000);
+  } else if (hasImage) {
+    process.stdout.write(JSON.stringify({ type: 'text_delta', text: 'bridge-media:' + text }) + '\\n');
+    process.stdout.write(JSON.stringify({ type: 'done' }) + '\\n');
   } else {
     process.stdout.write(JSON.stringify({ type: 'text_delta', text: 'bridge:' + text }) + '\\n');
     process.stdout.write(JSON.stringify({ type: 'done' }) + '\\n');
@@ -128,6 +135,44 @@ async function main() {
     const sendText = await readStream(sendResponse, (text) => text.includes('event: done'));
     if (!sendText.includes('bridge:hello') || !sendText.includes('event: done')) {
       throw new Error(`unexpected send stream: ${sendText}`);
+    }
+
+    const mediaResponse = await fetch(`${base}/send`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', ...auth },
+      body: JSON.stringify({
+        session: 'bridge',
+        text: 'look',
+        media: [{ type: 'image', mime_type: 'image/png', data: 'aGVsbG8=' }],
+      }),
+    });
+    if (mediaResponse.status !== 200) throw new Error(`media send status ${mediaResponse.status}`);
+    const mediaText = await readStream(mediaResponse, (text) => text.includes('event: done'));
+    if (!mediaText.includes('bridge-media:look') || !mediaText.includes('event: done')) {
+      throw new Error(`unexpected media send stream: ${mediaText}`);
+    }
+
+    fs.mkdirSync(path.join(home, 'artifacts', 'media'), { recursive: true });
+    fs.writeFileSync(path.join(home, 'artifacts', 'media', 'sample.png'), Buffer.from('png-bytes'));
+    const artifactDenied = await fetch(`${base}/artifacts/media/sample.png`);
+    if (artifactDenied.status !== 401) {
+      throw new Error(`artifact endpoint must require auth, got ${artifactDenied.status}`);
+    }
+    const artifactResponse = await fetch(`${base}/artifacts/media/sample.png`, { headers: auth });
+    if (artifactResponse.status !== 200) {
+      throw new Error(`artifact status ${artifactResponse.status}`);
+    }
+    if (artifactResponse.headers.get('content-type') !== 'image/png') {
+      throw new Error(`bad artifact content-type: ${artifactResponse.headers.get('content-type')}`);
+    }
+    if ((await artifactResponse.text()) !== 'png-bytes') {
+      throw new Error('artifact bytes mismatch');
+    }
+    for (const bad of ['..%2Fconfig.json', 'nested%2Fsample.png']) {
+      const response = await fetch(`${base}/artifacts/media/${bad}`, { headers: auth });
+      if (response.status !== 404) {
+        throw new Error(`expected 404 for ${bad}, got ${response.status}`);
+      }
     }
 
     const slowResponse = await fetch(`${base}/send`, {

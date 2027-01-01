@@ -935,3 +935,157 @@ fn serve_serializes_same_session_turns_in_order() {
     server.join().expect("provider server");
     let _ = fs::remove_dir_all(&home);
 }
+
+#[test]
+fn serve_send_accepts_media_blocks_without_text() {
+    let home = temp_dir("serve-media");
+    let extensions = home.join("extensions");
+    fs::create_dir_all(&extensions).unwrap();
+    let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind provider");
+    let port = listener.local_addr().unwrap().port();
+    let server = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().expect("accept provider");
+        let request = read_request(&mut stream);
+        let last = request["messages"]
+            .as_array()
+            .unwrap()
+            .last()
+            .expect("user message");
+        let content = last["content"].as_array().expect("content blocks");
+        assert_eq!(content[0]["type"], "text");
+        assert_eq!(content[0]["text"], "see image");
+        assert_eq!(content[1]["type"], "image_url");
+        assert_eq!(
+            content[1]["image_url"]["url"],
+            "data:image/png;base64,aGVsbG8="
+        );
+        let body =
+            "data: {\"choices\":[{\"delta\":{\"content\":\"media-ok\"}}]}\n\ndata: [DONE]\n\n";
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n{body}"
+        );
+        let _ = stream.write_all(response.as_bytes());
+        let _ = stream.flush();
+    });
+    write_config(&home, port, &extensions);
+    let (mut child, mut stdin, mut reader) = spawn_serve(&home);
+    let read_reply = |reader: &mut BufReader<std::process::ChildStdout>| -> Value {
+        let mut line = String::new();
+        reader.read_line(&mut line).expect("read reply");
+        serde_json::from_str(&line).expect("reply JSON")
+    };
+    write_line(
+        &mut stdin,
+        &json!({
+            "type": "send",
+            "id": 99,
+            "session": "media",
+            "text": "x",
+            "media": [{ "type": "text", "text": "duplicate" }]
+        })
+        .to_string(),
+    );
+    let rejected = read_reply(&mut reader);
+    assert_eq!(rejected["type"], "error");
+    assert!(
+        rejected["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("media only accepts"),
+        "{rejected}"
+    );
+    write_line(
+        &mut stdin,
+        &json!({
+            "type": "send",
+            "id": 1,
+            "session": "media",
+            "text": "see image",
+            "media": [{ "type": "image", "mime_type": "image/png", "data": "aGVsbG8=" }]
+        })
+        .to_string(),
+    );
+    let mut done = Value::Null;
+    while done["type"] != "done" {
+        done = read_reply(&mut reader);
+    }
+    assert_eq!(done["text"], "media-ok");
+    let export = {
+        write_line(
+            &mut stdin,
+            &json!({ "type": "export", "id": 2, "session": "media" }).to_string(),
+        );
+        read_reply(&mut reader)
+    };
+    assert_eq!(export["type"], "export");
+    let messages = export["messages"].as_array().expect("messages");
+    assert_eq!(messages[0]["content"], "see image");
+    assert_eq!(messages[0]["content_parts"][0]["type"], "image");
+    drop(stdin);
+    let status = child.wait().expect("wait serve");
+    assert!(status.success());
+    server.join().expect("provider");
+    let _ = fs::remove_dir_all(&home);
+}
+
+#[test]
+fn cli_run_accepts_media_flags() {
+    let home = temp_dir("cli-media");
+    let extensions = home.join("extensions");
+    fs::create_dir_all(&extensions).unwrap();
+    let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind provider");
+    let port = listener.local_addr().unwrap().port();
+    let server = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().expect("accept provider");
+        let request = read_request(&mut stream);
+        let last = request["messages"]
+            .as_array()
+            .unwrap()
+            .last()
+            .expect("user message");
+        let content = last["content"].as_array().expect("content blocks");
+        assert_eq!(content[0]["type"], "text");
+        assert_eq!(content[0]["text"], "describe");
+        assert_eq!(content[1]["type"], "image_url");
+        assert!(
+            content[1]["image_url"]["url"]
+                .as_str()
+                .unwrap()
+                .starts_with("data:image/png;base64,")
+        );
+        let body =
+            "data: {\"choices\":[{\"delta\":{\"content\":\"cli-media-ok\"}}]}\n\ndata: [DONE]\n\n";
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n{body}"
+        );
+        let _ = stream.write_all(response.as_bytes());
+        let _ = stream.flush();
+    });
+    write_config(&home, port, &extensions);
+    let image = home.join("sample.png");
+    fs::write(&image, b"png-bytes").unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_mote"))
+        .args([
+            "run",
+            "--session",
+            "cli-media",
+            "--image",
+            image.to_str().unwrap(),
+            "describe",
+        ])
+        .env("MOTE_HOME", &home)
+        .output()
+        .expect("run mote");
+    assert!(
+        output.status.success(),
+        "run failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains("cli-media-ok"),
+        "unexpected stdout: {}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    server.join().expect("provider");
+    let _ = fs::remove_dir_all(&home);
+}

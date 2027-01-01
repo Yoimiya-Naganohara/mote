@@ -12,5 +12,6 @@
     "required": ["path", "content"]
   },
   "command": "node",
-  "args": ["examples/devtools/devtools.js", "write_file"]
+  "args": ["examples/devtools/devtools.js", "write_file", "--worker"],
+  "persistent": true
 }

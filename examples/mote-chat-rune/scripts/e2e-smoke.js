@@ -9,6 +9,7 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const zlib = require('node:zlib');
 const { spawn, spawnSync } = require('node:child_process');
 
 const repo = path.resolve(__dirname, '../../..');
@@ -102,6 +103,85 @@ fs.writeFileSync(
 );
 const token = crypto.randomBytes(12).toString('hex');
 
+function crc32(buffer) {
+  let crc = 0xffffffff;
+  for (const byte of buffer) {
+    crc ^= byte;
+    for (let bit = 0; bit < 8; bit += 1) {
+      crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0);
+    }
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+function pngChunk(type, data) {
+  const length = Buffer.alloc(4);
+  length.writeUInt32BE(data.length);
+  const body = Buffer.concat([Buffer.from(type, 'ascii'), data]);
+  const crc = Buffer.alloc(4);
+  crc.writeUInt32BE(crc32(body));
+  return Buffer.concat([length, body, crc]);
+}
+
+// A valid, incompressible PNG larger than the default 256 KiB inline threshold,
+// so history resolves the stored image through the bridge artifact endpoint.
+function noisePng(width, height) {
+  const stride = 1 + width * 3;
+  const raw = Buffer.alloc(stride * height);
+  let seed = 0x12345678;
+  for (let y = 0; y < height; y += 1) {
+    const row = y * stride;
+    raw[row] = 0;
+    for (let x = 1; x < stride; x += 1) {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      raw[row + x] = seed >>> 24;
+    }
+  }
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = 8;
+  ihdr[9] = 2;
+  const png = Buffer.concat([
+    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+    pngChunk('IHDR', ihdr),
+    pngChunk('IDAT', zlib.deflateSync(raw)),
+    pngChunk('IEND', Buffer.alloc(0)),
+  ]);
+  if (png.length <= 262144) throw new Error(`media fixture too small: ${png.length}`);
+  return png;
+}
+
+const mediaImagePath = path.join(tempDir, 'sample.png');
+fs.writeFileSync(mediaImagePath, noisePng(350, 350));
+const mediaScriptPath = path.join(tempDir, 'script-media.json');
+fs.writeFileSync(
+  mediaScriptPath,
+  JSON.stringify(
+    [
+      { t: 0.2, type: 'wait', key: 'draft', wait_s: 3.0 },
+      { t: 0.3, type: 'tap', key: 'new-chat' },
+      { t: 0.4, type: 'tap', key: 'attach' },
+      { t: 0.6, type: 'file-dialog', paths: [mediaImagePath] },
+      { t: 0.7, type: 'wait', key: 'pending-media', wait_s: 3.0 },
+      { t: 0.9, focus_key: 'draft' },
+      { t: 1.0, type: 'type', text: 'describe image', every: 0.01 },
+      { t: 1.4, type: 'tap', key: 'send' },
+    ],
+    null,
+    2,
+  ),
+);
+const historyMediaScriptPath = path.join(tempDir, 'script-history-media.json');
+fs.writeFileSync(
+  historyMediaScriptPath,
+  JSON.stringify(
+    [{ t: 0.2, type: 'wait', key: 'draft', wait_s: 3.0 }],
+    null,
+    2,
+  ),
+);
+
 function killTree(child) {
   if (!child || child.exitCode !== null) return;
   if (process.platform === 'win32') {
@@ -188,11 +268,12 @@ async function waitForHealth(url) {
 function runApp({ url, script, tree, duration = 4 }) {
   return new Promise((resolve, reject) => {
     const treePath = path.join(tempDir, tree);
+    const scriptPath = path.isAbsolute(script) ? script : path.join(fixtureDir, script);
     const child = spawn(
       appBin,
       [
         '--script',
-        path.join(fixtureDir, script),
+        scriptPath,
         '--realtime',
         '--duration',
         String(duration),
@@ -249,6 +330,7 @@ function runApp({ url, script, tree, duration = 4 }) {
 function collectTree(tree) {
   const texts = [];
   const statuses = [];
+  const keys = [];
   const visit = (value) => {
     if (Array.isArray(value)) {
       value.forEach(visit);
@@ -256,13 +338,14 @@ function collectTree(tree) {
     }
     if (!value || typeof value !== 'object') return;
     if (typeof value.text === 'string') texts.push(value.text);
+    if (typeof value.key === 'string') keys.push(value.key);
     if (value.key === 'status' && typeof value.text === 'string') {
       statuses.push(value.text);
     }
     for (const child of Object.values(value)) visit(child);
   };
   visit(tree);
-  return { texts, statuses };
+  return { texts, statuses, keys };
 }
 
 function assert(condition, message) {
@@ -321,7 +404,99 @@ async function main() {
       `cancel phase status was ${JSON.stringify(cancelView.statuses)}, expected Cancelled`,
     );
 
-    console.log('RUNE_E2E_SMOKE_OK (send + history + cancel)');
+    console.log('Running multi-session phase...');
+    const multiRun = await runApp({
+      url: bridge.url,
+      script: 'script-multisession.json',
+      tree: 'tree-multisession.json',
+      duration: 5,
+    });
+    const multiTree = JSON.parse(fs.readFileSync(multiRun.treePath, 'utf8'));
+    const multiView = collectTree(multiTree);
+    assertText(multiView.texts, 'hello parallel');
+    assertText(multiView.texts, 'echo: hello parallel');
+    assert(
+      multiView.texts.some((text) => text.includes('slow background')),
+      `multi-session tree should show the background turn or its session, got ${JSON.stringify(multiView.texts.slice(0, 30))}`,
+    );
+    assert(
+      !multiView.statuses.includes('Generating…'),
+      `active parallel chat should finish while the first session streams: ${JSON.stringify(multiView.statuses)}`,
+    );
+
+    console.log('Running settings session phase...');
+    const settingsRun = await runApp({
+      url: bridge.url,
+      script: 'script-settings.json',
+      tree: 'tree-settings.json',
+      duration: 2.5,
+    });
+    const settingsTree = JSON.parse(fs.readFileSync(settingsRun.treePath, 'utf8'));
+    const settingsView = collectTree(settingsTree);
+    for (const key of [
+      'sidebar-settings',
+      'settings-page',
+      'settings-nav-api',
+      'settings-api-type-select',
+      'settings-api-base-url',
+      'settings-api-key',
+      'settings-api-model',
+    ]) {
+      assert(
+        settingsView.keys.includes(key),
+        `settings phase tree is missing key ${JSON.stringify(key)}`,
+      );
+    }
+    assert(
+      !settingsView.keys.includes('composer'),
+      'settings phase should replace the chat composer inside the main column',
+    );
+    assertText(settingsView.texts, 'Model API');
+    assertText(settingsView.texts, 'hello e2e');
+
+    console.log('Running image attachment phase...');
+    const mediaRun = await runApp({
+      url: bridge.url,
+      script: mediaScriptPath,
+      tree: 'tree-media.json',
+      duration: 5,
+    });
+    const mediaTree = JSON.parse(fs.readFileSync(mediaRun.treePath, 'utf8'));
+    const mediaView = collectTree(mediaTree);
+    assertText(mediaView.texts, 'describe image');
+    assertText(mediaView.texts, 'image: describe image');
+    assert(
+      mediaView.keys.includes('msg-0-media-0'),
+      `media phase should render the user image bubble, got keys ${JSON.stringify(mediaView.keys.slice(0, 40))}`,
+    );
+    assert(
+      !mediaView.texts.some((text) => text.includes('Image unavailable')),
+      'media phase image should decode instead of showing unavailable',
+    );
+
+    console.log('Running image history phase...');
+    const historyRun = await runApp({
+      url: bridge.url,
+      script: historyMediaScriptPath,
+      tree: 'tree-history-media.json',
+      duration: 2.5,
+    });
+    const historyTree = JSON.parse(fs.readFileSync(historyRun.treePath, 'utf8'));
+    const historyView = collectTree(historyTree);
+    assertText(historyView.texts, 'describe image');
+    assertText(historyView.texts, 'image: describe image');
+    assert(
+      historyView.keys.includes('msg-0-media-0'),
+      `history phase should resolve and render the stored image, got keys ${JSON.stringify(historyView.keys.slice(0, 40))}`,
+    );
+    assert(
+      !historyView.texts.some((text) => text.includes('Image unavailable')),
+      'history phase artifact image should decode instead of showing unavailable',
+    );
+
+    console.log(
+      'RUNE_E2E_SMOKE_OK (send + history + cancel + multi-session + settings + media)',
+    );
   } catch (error) {
     if (bridge) {
       const logs = bridge.logs();

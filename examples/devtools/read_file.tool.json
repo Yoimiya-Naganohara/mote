@@ -1,6 +1,6 @@
 {
   "name": "read_file",
-  "description": "Read a UTF-8 text file. Optional 1-based `offset` and `limit` (lines). Use for inspecting source/config/log files.",
+  "description": "Read a UTF-8 text file, or PNG/JPEG/GIF/WebP image as base64 media. Optional 1-based `offset` and `limit` (lines) apply to text. Use for inspecting source/config/log files or attaching images.",
   "parameters": {
     "type": "object",
     "properties": {
@@ -11,5 +11,6 @@
     "required": ["path"]
   },
   "command": "node",
-  "args": ["examples/devtools/devtools.js", "read_file"]
+  "args": ["examples/devtools/devtools.js", "read_file", "--worker"],
+  "persistent": true
 }

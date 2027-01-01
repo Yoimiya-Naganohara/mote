@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 
 use crate::cancel::{CANCELLED, CancelToken};
 use crate::config::Config;
+use crate::content::{self, ContentBlock};
 use crate::hooks;
 use crate::job;
 use crate::manifest::{ToolManifest, ToolSet};
@@ -401,7 +402,7 @@ impl Agent {
             }));
         }
         for message in &stored[start..] {
-            messages.push(stored_to_api(message));
+            messages.push(stored_to_api_with_home(message, &self.home)?);
         }
         let tools = self.advertised_tools(config.lazy_tools, &HashSet::new());
         let tool_names: Vec<String> = tools
@@ -437,10 +438,32 @@ impl Agent {
         self.run_turn_cancellable(session, input, sink, &cancel)
     }
 
+    pub fn run_turn_with_parts(
+        &self,
+        session: &str,
+        input: &str,
+        parts: Vec<ContentBlock>,
+        sink: &mut dyn EventSink,
+    ) -> Result<String, String> {
+        let cancel = CancelToken::new();
+        self.run_turn_parts_cancellable(session, input, parts, sink, &cancel)
+    }
+
     pub fn run_turn_cancellable(
         &self,
         session: &str,
         input: &str,
+        sink: &mut dyn EventSink,
+        cancel: &CancelToken,
+    ) -> Result<String, String> {
+        self.run_turn_parts_cancellable(session, input, Vec::new(), sink, cancel)
+    }
+
+    pub fn run_turn_parts_cancellable(
+        &self,
+        session: &str,
+        input: &str,
+        parts: Vec<ContentBlock>,
         sink: &mut dyn EventSink,
         cancel: &CancelToken,
     ) -> Result<String, String> {
@@ -450,9 +473,15 @@ impl Agent {
         }
         self.refresh_manifests_lenient();
         let config = self.config();
+        let parts = content::normalize_media_blocks(
+            &self.home,
+            config.max_inline_media_bytes,
+            config.max_media_bytes,
+            parts,
+        )?;
         let mut messages = self.store.load(session)?;
         let hook_input = hooks::before_turn(&config.hooks, &self.home, session, input);
-        let user = StoredMessage::user(&hook_input.text);
+        let user = StoredMessage::user_with_parts(&hook_input.text, parts);
         self.store.append(session, &user)?;
         messages.push(user);
 
@@ -478,7 +507,7 @@ impl Agent {
             }));
         }
         for message in &messages[start..] {
-            api_messages.push(stored_to_api(message));
+            api_messages.push(stored_to_api_with_home(message, &self.home)?);
         }
 
         let provider = Provider {
@@ -534,7 +563,7 @@ impl Agent {
                 result.tool_calls.clone(),
             );
             self.store.append(session, &assistant)?;
-            api_messages.push(stored_to_api(&assistant));
+            api_messages.push(stored_to_api_with_home(&assistant, &self.home)?);
             if result.tool_calls.is_empty() {
                 hooks::after_turn(
                     &config.hooks,
@@ -716,8 +745,8 @@ impl Agent {
         }
 
         for (index, call) in prepared.iter().enumerate() {
-            let text = match &call.arguments {
-                Err(error) => error.clone(),
+            let (text, content_parts, event_text) = match &call.arguments {
+                Err(error) => (error.clone(), Vec::new(), error.clone()),
                 Ok(arguments) => {
                     let raw = raw_results[index]
                         .take()
@@ -730,21 +759,63 @@ impl Agent {
                         arguments,
                         raw,
                     );
-                    offload_output(
-                        &self.home,
-                        &call.name,
-                        filtered,
-                        config.max_tool_output_bytes,
-                    )
+                    match content::parse_tool_content_envelope(&filtered) {
+                        Ok(Some((mut text, media))) => {
+                            text = offload_output(
+                                &self.home,
+                                &call.name,
+                                text,
+                                config.max_tool_output_bytes,
+                            );
+                            let parts = match content::normalize_media_blocks(
+                                &self.home,
+                                config.max_inline_media_bytes,
+                                config.max_media_bytes,
+                                media,
+                            ) {
+                                Ok(parts) => parts,
+                                Err(error) => {
+                                    if !text.is_empty() {
+                                        text.push('\n');
+                                    }
+                                    text.push_str(&format!("[media error: {error}]"));
+                                    Vec::new()
+                                }
+                            };
+                            let event_text = match (text.trim().is_empty(), parts.is_empty()) {
+                                (true, true) => String::new(),
+                                (false, true) => text.clone(),
+                                (true, false) => media_placeholders(&parts),
+                                (false, false) => {
+                                    format!("{text}\n{}", media_placeholders(&parts))
+                                }
+                            };
+                            (text, parts, event_text)
+                        }
+                        Ok(None) => {
+                            let text = offload_output(
+                                &self.home,
+                                &call.name,
+                                filtered,
+                                config.max_tool_output_bytes,
+                            );
+                            (text.clone(), Vec::new(), text)
+                        }
+                        Err(error) => {
+                            let text = format!("tool error: {error}");
+                            (text.clone(), Vec::new(), text)
+                        }
+                    }
                 }
             };
             sink.event(AgentEvent::ToolResult {
                 name: call.name.clone(),
-                text: text.clone(),
+                text: event_text,
             });
-            let tool_message = StoredMessage::tool(&call.id, &call.name, text);
+            let tool_message =
+                StoredMessage::tool_with_parts(&call.id, &call.name, text, content_parts);
             self.store.append(session, &tool_message)?;
-            api_messages.push(stored_to_api(&tool_message));
+            api_messages.push(stored_to_api_with_home(&tool_message, &self.home)?);
         }
         if cancel.is_cancelled() {
             return Err(CANCELLED.to_owned());
@@ -788,10 +859,19 @@ impl Agent {
                     .mcp_pool
                     .read()
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
-                return match pool
-                    .call_tool_cancellable(&tool, arguments, on_progress, &|| cancel.is_cancelled())
-                {
-                    Ok(text) => text,
+                return match pool.call_tool_content_cancellable(
+                    &tool,
+                    arguments,
+                    on_progress,
+                    &|| cancel.is_cancelled(),
+                ) {
+                    Ok(output) => {
+                        if output.media.is_empty() {
+                            output.text
+                        } else {
+                            content::encode_tool_content(&output.text, output.media)
+                        }
+                    }
                     Err(error) => format!("tool error: {error}"),
                 };
             }
@@ -818,6 +898,19 @@ impl Agent {
             Err(error) => format!("tool error: {error}"),
         }
     }
+}
+
+fn media_placeholders(parts: &[ContentBlock]) -> String {
+    parts
+        .iter()
+        .map(|block| match block {
+            ContentBlock::Image { .. } => String::from("[image]"),
+            ContentBlock::Audio { .. } => String::from("[audio]"),
+            ContentBlock::File { .. } => String::from("[file]"),
+            ContentBlock::Text { text } => text.clone(),
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn tool_find_definition() -> Value {
@@ -852,6 +945,15 @@ fn context_start(messages: &[StoredMessage], max_messages: usize) -> (usize, usi
 }
 
 pub fn stored_to_api(message: &StoredMessage) -> Value {
+    stored_to_api_with_home(message, Path::new(".")).unwrap_or_else(|error| {
+        json!({
+            "role": message.role,
+            "content": format!("[media error: {error}]"),
+        })
+    })
+}
+
+pub fn stored_to_api_with_home(message: &StoredMessage, home: &Path) -> Result<Value, String> {
     match message.role.as_str() {
         "assistant" => {
             let mut value = json!({
@@ -877,17 +979,41 @@ pub fn stored_to_api(message: &StoredMessage) -> Value {
                     .collect();
                 object.insert(String::from("tool_calls"), Value::Array(calls));
             }
-            value
+            Ok(value)
         }
-        "tool" => json!({
-            "role": "tool",
-            "tool_call_id": message.tool_call_id,
-            "content": message.content.clone().unwrap_or_default(),
-        }),
-        role => json!({
-            "role": role,
-            "content": message.content.clone().unwrap_or_default(),
-        }),
+        "tool" => {
+            if message.content_parts.is_empty() {
+                Ok(json!({
+                    "role": "tool",
+                    "tool_call_id": message.tool_call_id,
+                    "content": message.content.clone().unwrap_or_default(),
+                }))
+            } else {
+                Ok(json!({
+                    "role": "tool",
+                    "tool_call_id": message.tool_call_id,
+                    "content": Value::Array(content::blocks_to_openai(
+                        message.content.as_deref(),
+                        &message.content_parts,
+                        home,
+                    )?),
+                }))
+            }
+        }
+        role => {
+            let mut value = json!({
+                "role": role,
+                "content": message.content.clone().unwrap_or_default(),
+            });
+            if !message.content_parts.is_empty() && role == "user" {
+                value["content"] = Value::Array(content::blocks_to_openai(
+                    message.content.as_deref(),
+                    &message.content_parts,
+                    home,
+                )?);
+            }
+            Ok(value)
+        }
     }
 }
 

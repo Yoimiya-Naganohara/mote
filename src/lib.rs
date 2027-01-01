@@ -1,6 +1,7 @@
 pub mod agent;
 pub mod cancel;
 pub mod config;
+pub mod content;
 pub mod hooks;
 pub mod job;
 pub mod manifest;

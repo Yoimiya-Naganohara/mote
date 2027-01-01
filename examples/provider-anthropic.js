@@ -17,11 +17,49 @@ function textOf(content) {
   return typeof content === 'object' ? JSON.stringify(content) : String(content);
 }
 
+function dataUrlImage(url) {
+  if (typeof url !== 'string') return null;
+  const match = /^data:([^;,]+);base64,(.*)$/s.exec(url);
+  if (!match) return null;
+  return { type: 'image', source: { type: 'base64', media_type: match[1], data: match[2] } };
+}
+
 function contentBlocks(content) {
   if (typeof content === 'string') {
     return content.length ? [{ type: 'text', text: content }] : [];
   }
-  if (Array.isArray(content)) return content;
+  if (Array.isArray(content)) {
+    const blocks = [];
+    for (const block of content) {
+      if (!block || typeof block !== 'object') continue;
+      if (block.type === 'text') {
+        if (typeof block.text === 'string' && block.text.length) {
+          blocks.push({ type: 'text', text: block.text });
+        }
+        continue;
+      }
+      if (block.type === 'image_url') {
+        const url = block.image_url && block.image_url.url;
+        const image = dataUrlImage(url);
+        if (image) blocks.push(image);
+        else if (url) blocks.push({ type: 'text', text: `[image ${url}]` });
+        continue;
+      }
+      if (block.type === 'input_audio') {
+        blocks.push({ type: 'text', text: '[audio omitted]' });
+        continue;
+      }
+      if (block.type === 'file') {
+        const file = block.file || {};
+        const image = dataUrlImage(file.file_data);
+        if (image && String(image.source.media_type).startsWith('image/')) blocks.push(image);
+        else blocks.push({ type: 'text', text: `[file${file.filename ? `: ${file.filename}` : ''}]` });
+        continue;
+      }
+      blocks.push(block);
+    }
+    return blocks;
+  }
   if (content === null || content === undefined) return [];
   return [{ type: 'text', text: String(content) }];
 }
@@ -74,11 +112,18 @@ function convertMessages(inputMessages) {
       continue;
     }
     if (role === 'tool') {
+      const blocks = contentBlocks(message.content);
+      const content =
+        blocks.length === 0
+          ? ''
+          : blocks.length === 1 && blocks[0].type === 'text'
+            ? blocks[0].text
+            : blocks;
       pushMessage(messages, 'user', [
         {
           type: 'tool_result',
           tool_use_id: message.tool_call_id || '',
-          content: textOf(message.content),
+          content,
         },
       ]);
       continue;

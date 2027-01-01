@@ -165,12 +165,14 @@ impl Worker {
 }
 
 struct WorkerSlot {
+    identity: String,
     fingerprint: String,
     worker: Arc<Mutex<Worker>>,
     last_used: Instant,
 }
 
 const WORKER_LIMIT: usize = 64;
+const WORKER_INSTANCES: usize = 1;
 const WORKER_IDLE_DEFAULT_MS: u64 = 5 * 60 * 1000;
 const WORKER_REAP_MAX_INTERVAL: Duration = Duration::from_secs(30);
 
@@ -178,6 +180,14 @@ fn worker_limit() -> usize {
     crate::config::env_value("WORKER_LIMIT")
         .and_then(|value| value.trim().parse::<usize>().ok())
         .unwrap_or(WORKER_LIMIT)
+}
+
+/// Maximum concurrent workers per manifest: default 1 (serialized reuse);
+/// `0` allows a worker per concurrent call (still bounded by `WORKER_LIMIT`).
+fn worker_instances() -> usize {
+    crate::config::env_value("WORKER_INSTANCES")
+        .and_then(|value| value.trim().parse::<usize>().ok())
+        .unwrap_or(WORKER_INSTANCES)
 }
 
 fn idle_victim(map: &HashMap<String, WorkerSlot>, keep: &str) -> Option<String> {
@@ -301,64 +311,105 @@ fn acquire_worker(manifest: &ToolManifest) -> Result<(String, Arc<Mutex<Worker>>
     ensure_worker_reaper();
     let identity = worker_identity(manifest);
     let fingerprint = worker_fingerprint(manifest);
-    let mut stale = None;
+    let mut stale = Vec::new();
     let mut evicted = Vec::new();
-    let worker = {
+    let instances = worker_instances();
+    let (slot_key, worker) = {
         let mut map = worker_map()
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let now = Instant::now();
         if let Some(ttl) = worker_idle_ttl() {
-            for key in expired_idle_workers(&map, now, ttl, Some(&identity)) {
+            for key in expired_idle_workers(&map, now, ttl, None) {
                 if let Some(slot) = map.remove(&key) {
                     evicted.push(slot);
                 }
             }
         }
-        if let Some(slot) = map.get_mut(&identity)
-            && slot.fingerprint == fingerprint
-        {
-            slot.last_used = now;
-            return Ok((identity, slot.worker.clone()));
-        }
-        let limit = worker_limit();
-        if limit > 0 {
-            while map.len() >= limit {
-                let Some(victim) = idle_victim(&map, &identity) else {
-                    break;
-                };
-                if let Some(slot) = map.remove(&victim) {
-                    evicted.push(slot);
-                }
+        // Drop any stale pool members for this manifest whose fingerprint changed.
+        let mismatched: Vec<String> = map
+            .iter()
+            .filter(|(_, slot)| slot.identity == identity && slot.fingerprint != fingerprint)
+            .map(|(key, _)| key.clone())
+            .collect();
+        for key in mismatched {
+            if let Some(slot) = map.remove(&key) {
+                stale.push(slot);
             }
         }
-        let worker = Arc::new(Mutex::new(Worker::spawn(manifest)?));
-        if let Some(old) = map.insert(
-            identity.clone(),
-            WorkerSlot {
-                fingerprint,
-                worker: worker.clone(),
-                last_used: now,
-            },
-        ) {
-            stale = Some(old);
+        let candidates: Vec<String> = map
+            .iter()
+            .filter(|(_, slot)| slot.identity == identity && slot.fingerprint == fingerprint)
+            .map(|(key, _)| key.clone())
+            .collect();
+        // Prefer an idle worker (one whose mutex is free).
+        if let Some(key) = candidates.iter().find(|key| {
+            map.get(*key)
+                .is_some_and(|slot| slot.worker.try_lock().is_ok())
+        }) {
+            let slot = map.get_mut(key).expect("chosen worker slot");
+            slot.last_used = now;
+            return Ok((key.clone(), slot.worker.clone()));
         }
-        worker
+        let can_spawn = instances == 0 || candidates.len() < instances;
+        if can_spawn {
+            let limit = worker_limit();
+            if limit > 0 {
+                while map.len() >= limit {
+                    let Some(victim) = idle_victim(&map, "") else {
+                        break;
+                    };
+                    if let Some(slot) = map.remove(&victim) {
+                        evicted.push(slot);
+                    }
+                }
+            }
+            let key = next_worker_key(&identity);
+            let worker = Arc::new(Mutex::new(Worker::spawn(manifest)?));
+            map.insert(
+                key.clone(),
+                WorkerSlot {
+                    identity,
+                    fingerprint,
+                    worker: worker.clone(),
+                    last_used: now,
+                },
+            );
+            (key, worker)
+        } else {
+            // Pool is full and every worker is busy: queue behind the least
+            // recently used one (calls on the same worker serialize).
+            let key = candidates
+                .iter()
+                .min_by_key(|key| map.get(*key).map(|slot| slot.last_used))
+                .cloned()
+                .expect("worker candidate");
+            let slot = map.get_mut(&key).expect("busy worker slot");
+            slot.last_used = now;
+            (key, slot.worker.clone())
+        }
     };
     drop(stale);
     drop(evicted);
-    Ok((identity, worker))
+    Ok((slot_key, worker))
+}
+
+fn next_worker_key(identity: &str) -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    format!("{identity}#{}", NEXT.fetch_add(1, Ordering::Relaxed))
 }
 
 fn evict_worker(identity: &str, worker: &Arc<Mutex<Worker>>) {
     let mut map = worker_map()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    if map
-        .get(identity)
-        .is_some_and(|slot| Arc::ptr_eq(&slot.worker, worker))
-    {
-        map.remove(identity);
+    let key = map
+        .iter()
+        .find(|(_, slot)| slot.identity == identity && Arc::ptr_eq(&slot.worker, worker))
+        .map(|(key, _)| key.clone());
+    if let Some(key) = key {
+        map.remove(&key);
     }
 }
 
@@ -532,6 +583,7 @@ mod tests {
             map.insert(
                 key.to_owned(),
                 WorkerSlot {
+                    identity: key.to_owned(),
                     fingerprint: String::from("same"),
                     worker: idle_worker(),
                     last_used: now - Duration::from_secs(age),

@@ -16,5 +16,6 @@
     "required": ["operation"]
   },
   "command": "node",
-  "args": ["examples/memory.js"]
+  "args": ["examples/memory.js", "--worker"],
+  "persistent": true
 }

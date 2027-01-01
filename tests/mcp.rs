@@ -7,6 +7,7 @@ use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use mote::config::McpServerConfig;
+use mote::content::ContentBlock;
 use mote::mcp::McpPool;
 use serde_json::json;
 
@@ -44,6 +45,8 @@ rl.on('line', (line) => {
       // Intentionally do not reply until the client cancels/kills the session.
     } else if (text === 'env') {
       reply({ content: [{ type: 'text', text: `env:${process.env.MOTE_MCP_TEST_SECRET || 'missing'}` }] });
+    } else if (text === 'image') {
+      reply({ content: [{ type: 'text', text: 'image-result' }, { type: 'image', mimeType: 'image/png', data: 'aGVsbG8=' }] });
     } else if (text === 'progress') {
       if (m.params._meta && m.params._meta.progressToken) {
         process.stdout.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/progress', params: { progressToken: m.params._meta.progressToken, progress: 1, total: 2, message: 'halfway' } }) + '\n');
@@ -162,6 +165,22 @@ fn mcp_pool_reuses_sessions_and_reconnects_after_failure() {
         .call_tool(&tools[0], &json!({ "text": "env" }))
         .expect("sanitized env call");
     assert_eq!(env_value, "env:missing");
+
+    let image = pool
+        .call_tool_content_cancellable(&tools[0], &json!({ "text": "image" }), &mut |_| {}, &|| {
+            false
+        })
+        .expect("image content call");
+    assert_eq!(image.text, "image-result");
+    assert_eq!(image.media.len(), 1);
+    let ContentBlock::Image {
+        mime_type, data, ..
+    } = &image.media[0]
+    else {
+        panic!("expected MCP image block");
+    };
+    assert_eq!(mime_type, "image/png");
+    assert_eq!(data.as_deref(), Some("aGVsbG8="));
 
     let failed = pool.call_tool(&tools[0], &json!({ "text": "crash" }));
     assert!(failed.is_err(), "crash should fail: {failed:?}");

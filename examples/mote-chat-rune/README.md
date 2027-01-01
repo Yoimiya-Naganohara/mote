@@ -94,6 +94,12 @@ The Windows UI can also be driven manually with
 The script focuses `draft`, types text, and taps `send` (which becomes the stop
 button while a turn is running).
 
+The client follows the abus Rune chat pattern: New chat starts a fresh session,
+unsent drafts are kept per session while switching, completed replies expose a
+Copy action with a timed Copied state, tool events render a compact Activity
+card, and session lists refresh quietly after turns without overriding the
+status (for example `Cancelled`).
+
 Android packaging was verified with `rune android build --abi arm64-v8a` using
 Android SDK/NDK, JDK, and a Kotlin compiler at `KOTLIN_HOME` (or `kotlinc` on
 `PATH`); the resulting debug APK is v2/v3 signed and contains

@@ -39,7 +39,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .child(spacer())
         .child(
             Button::new("Refresh")
-                .on_press(|state: &mut State| crate::refresh_sessions(state))
+                .on_press(|state: &mut State| crate::refresh_sessions(state, false))
                 .build(&k)
                 .key("refresh"),
         );
@@ -51,7 +51,13 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .padding(8.0)
         .gap(4.0)
         .fill(k.c.bg_base)
-        .child(text("Sessions").font(FONT_UI_SEMIBOLD).color(k.c.text_base));
+        .child(text("Sessions").font(FONT_UI_SEMIBOLD).color(k.c.text_base))
+        .child(
+            Button::new(if compact { "New" } else { "New chat" })
+                .on_press(|state: &mut State| crate::new_chat(state))
+                .build(&k)
+                .key("new-chat"),
+        );
     if s.sessions.is_empty() {
         sidebar = sidebar.child(text("No sessions").font(FONT_UI).color(k.c.text_muted));
     } else {
@@ -120,10 +126,43 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         for (index, message) in s.messages.iter().enumerate() {
             let streaming = s.running && s.stream_index == Some(index);
             let bubble = message_bubble(&k, dark, message, streaming, max_text);
+            let mut block = col().gap(2.0).child(bubble);
+            if !streaming && !message.error && !message.text.is_empty() {
+                let copied = s
+                    .copied
+                    .is_some_and(|(copied_index, _)| copied_index == index);
+                let copy_text = message.text.clone();
+                let action = row()
+                    .key(format!("copy-{index}"))
+                    .h(18.0)
+                    .px(4.0)
+                    .gap(4.0)
+                    .radius(5.0)
+                    .center_y()
+                    .on_press(move |state: &mut State, tx: &mut rune::Tx| {
+                        tx.copy(copy_text.clone());
+                        state.copied = Some((index, tx.clock() + 1.2));
+                        tx.wake_after(std::time::Duration::from_millis(1200));
+                    })
+                    .child(
+                        text(if copied { "Copied" } else { "Copy" })
+                            .font(FONT_UI)
+                            .color(if copied {
+                                k.c.bg_accent
+                            } else {
+                                k.c.text_muted
+                            }),
+                    );
+                block = block.child(if message.user {
+                    row().justify_end().child(action)
+                } else {
+                    row().justify_start().child(action)
+                });
+            }
             transcript = transcript.child(if message.user {
-                row().w_full().justify_end().child(bubble)
+                row().w_full().justify_end().child(block)
             } else {
-                row().w_full().justify_start().child(bubble)
+                row().w_full().justify_start().child(block)
             });
         }
     }
@@ -172,13 +211,13 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .key("send"),
         );
 
-    let content = col()
-        .key("content")
-        .grow(1.0)
-        .min_w(0.0)
-        .h_full()
-        .child(transcript)
-        .child(composer);
+    let content = col().key("content").grow(1.0).min_w(0.0).h_full();
+    let content = if s.activity.is_empty() {
+        content
+    } else {
+        content.child(row().w_full().px(12.0).pt(10.0).child(activity_card(&k, s)))
+    };
+    let content = content.child(transcript).child(composer);
     let body = row()
         .key("body")
         .w_full()
@@ -237,7 +276,45 @@ fn message_bubble(
         .max_w(max_text)
         .px(12.0)
         .py(8.0)
-        .radius(12.0)
+        .corners(if message.user {
+            [16.0, 16.0, 6.0, 16.0]
+        } else {
+            [16.0, 16.0, 16.0, 6.0]
+        })
         .fill(fill)
         .child(body)
+}
+
+fn activity_card(k: &Kit, s: &State) -> El {
+    let mut card = col()
+        .key("activity")
+        .w_full()
+        .padding(10.0)
+        .gap(4.0)
+        .radius(10.0)
+        .fill(k.c.layer_01)
+        .border(1.0, k.c.border_muted)
+        .child(text("Activity").font(FONT_UI_SEMIBOLD).color(k.c.text_base));
+    for item in &s.activity {
+        let detail = if item.detail.is_empty() {
+            String::from(if item.done { "done" } else { "running" })
+        } else {
+            item.detail.clone()
+        };
+        card = card.child(
+            row()
+                .w_full()
+                .gap(6.0)
+                .center_y()
+                .child(el().size(6.0, 6.0).radius(3.0).fill(if item.done {
+                    k.c.bg_accent
+                } else {
+                    k.c.text_muted
+                }))
+                .child(text(item.name.clone()).font(FONT_UI).color(k.c.text_base))
+                .child(spacer())
+                .child(text(detail).font(FONT_UI).color(k.c.text_muted)),
+        );
+    }
+    card
 }

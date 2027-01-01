@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.50 — 2027-01-01
+
+### Added
+- Bring the Rune client closer to the abus chat UX: add a sidebar New chat action with per-session in-memory drafts, quietly refresh sessions after completed/cancelled turns without overwriting status, add Copy message actions with a timed Copied confirmation (via Rune `Tx::copy`/`wake_after`), show a live tool Activity card from `tool_call`/`tool_progress`/`tool_result` events, use asymmetric chat bubble corners, and expand headless UI tests (9 app tests) plus end-to-end smoke verification.
+
 ## 0.3.49 — 2027-01-01
 
 ### Security

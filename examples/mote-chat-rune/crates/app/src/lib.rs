@@ -5,7 +5,9 @@ mod view;
 
 use bridge::{Bridge, HistoryMessage, SessionInfo, StreamEvent};
 use rune::{AppSpec, TextEdit};
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 pub use view::view;
 
@@ -18,8 +20,18 @@ pub struct ChatMessage {
     pub error: bool,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ToolActivity {
+    pub name: String,
+    pub detail: String,
+    pub done: bool,
+}
+
 pub(crate) enum UiEvent {
-    Sessions(Result<Vec<SessionInfo>, String>),
+    Sessions {
+        result: Result<Vec<SessionInfo>, String>,
+        quiet: bool,
+    },
     History(String, Result<Vec<HistoryMessage>, String>),
     Stream(StreamEvent),
     Cancel(Result<(), String>),
@@ -33,6 +45,9 @@ pub struct State {
     pub status: String,
     pub running: bool,
     pub stream_index: Option<usize>,
+    pub activity: Vec<ToolActivity>,
+    pub copied: Option<(usize, f64)>,
+    pub drafts: HashMap<String, String>,
     pub bridge: Bridge,
     queue: Arc<Mutex<Vec<UiEvent>>>,
     waker: Option<rune::Waker>,
@@ -50,6 +65,9 @@ impl Default for State {
             status: String::from("Connecting…"),
             running: false,
             stream_index: None,
+            activity: Vec::new(),
+            copied: None,
+            drafts: HashMap::new(),
             bridge: Bridge::from_env(),
             queue: Arc::new(Mutex::new(Vec::new())),
             waker: None,
@@ -69,9 +87,26 @@ fn app_spec(size: (f32, f32)) -> AppSpec<State> {
     }
 }
 
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn truncate_chars(text: &str, limit: usize) -> String {
+    let mut chars = text.chars();
+    let prefix: String = chars.by_ref().take(limit).collect();
+    if chars.next().is_some() {
+        format!("{prefix}…")
+    } else {
+        prefix
+    }
+}
+
 fn setup(state: &mut State, waker: rune::Waker) {
     state.waker = Some(waker);
-    refresh_sessions(state);
+    refresh_sessions(state, false);
 }
 
 fn push_event(queue: &Arc<Mutex<Vec<UiEvent>>>, waker: &Option<rune::Waker>, event: UiEvent) {
@@ -84,17 +119,21 @@ fn push_event(queue: &Arc<Mutex<Vec<UiEvent>>>, waker: &Option<rune::Waker>, eve
     }
 }
 
-fn refresh_sessions(state: &mut State) {
+fn refresh_sessions(state: &mut State, quiet: bool) {
     let Some(waker) = state.waker.clone() else {
-        state.status = String::from("Bridge is not connected");
+        if !quiet {
+            state.status = String::from("Bridge is not connected");
+        }
         return;
     };
     let bridge = state.bridge.clone();
     let queue = Arc::clone(&state.queue);
-    state.status = String::from("Refreshing…");
+    if !quiet {
+        state.status = String::from("Refreshing…");
+    }
     std::thread::spawn(move || {
-        let sessions = bridge.sessions();
-        push_event(&queue, &Some(waker), UiEvent::Sessions(sessions));
+        let result = bridge.sessions();
+        push_event(&queue, &Some(waker), UiEvent::Sessions { result, quiet });
     });
 }
 
@@ -114,11 +153,36 @@ fn select_session(state: &mut State, id: &str) {
     if state.running || state.session == id {
         return;
     }
+    state
+        .drafts
+        .insert(state.session.clone(), state.draft.text.clone());
     state.session = id.to_owned();
+    let draft = state.drafts.get(id).cloned().unwrap_or_default();
+    state.draft = TextEdit::new(draft);
+    state.draft.focused = true;
     state.messages.clear();
     state.stream_index = None;
+    state.activity.clear();
+    state.copied = None;
     state.status = String::from("Loading…");
     load_history(state, id.to_owned());
+}
+
+fn new_chat(state: &mut State) {
+    if state.running {
+        return;
+    }
+    state
+        .drafts
+        .insert(state.session.clone(), state.draft.text.clone());
+    state.session = format!("chat-{}", now_ms());
+    state.draft = TextEdit::new("");
+    state.draft.focused = true;
+    state.messages.clear();
+    state.stream_index = None;
+    state.activity.clear();
+    state.copied = None;
+    state.status = String::from("Ready");
 }
 
 fn send_message(state: &mut State) {
@@ -139,6 +203,7 @@ fn send_message(state: &mut State) {
         state.session.clone()
     };
     state.session = session.clone();
+    state.drafts.remove(&session);
     state.messages.push(ChatMessage {
         user: true,
         text: text.clone(),
@@ -148,6 +213,8 @@ fn send_message(state: &mut State) {
     state.draft.focused = true;
     state.running = true;
     state.stream_index = None;
+    state.activity.clear();
+    state.copied = None;
     state.status = String::from("Generating…");
 
     let bridge = state.bridge.clone();
@@ -203,7 +270,7 @@ fn cancel_turn(state: &mut State) {
     });
 }
 
-fn poll(state: &mut State, _t: f64, _tx: &mut rune::Tx) -> bool {
+fn poll(state: &mut State, t: f64, _tx: &mut rune::Tx) -> bool {
     let events = {
         let mut queue = state
             .queue
@@ -211,25 +278,45 @@ fn poll(state: &mut State, _t: f64, _tx: &mut rune::Tx) -> bool {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         std::mem::take(&mut *queue)
     };
-    if events.is_empty() {
-        return false;
-    }
+    let mut changed = !events.is_empty();
     for event in events {
         apply_event(state, event);
     }
-    true
+    if state.copied.is_some_and(|(_, until)| t >= until) {
+        state.copied = None;
+        changed = true;
+    }
+    changed
 }
 
 fn apply_event(state: &mut State, event: UiEvent) {
     match event {
-        UiEvent::Sessions(Ok(sessions)) => {
+        UiEvent::Sessions {
+            result: Ok(sessions),
+            quiet,
+        } => {
             state.sessions = sessions;
+            if quiet {
+                if state.sessions.is_empty() {
+                    if state.session.is_empty() {
+                        state.session = String::from("default");
+                    }
+                    return;
+                }
+                if state.session.is_empty() {
+                    let target = state.sessions[0].id.clone();
+                    state.session = target.clone();
+                    load_history(state, target);
+                }
+                return;
+            }
             if state.sessions.is_empty() {
                 if state.session.is_empty() {
                     state.session = String::from("default");
                 }
                 state.messages.clear();
                 state.stream_index = None;
+                state.activity.clear();
                 state.status = String::from("Ready");
                 return;
             }
@@ -240,15 +327,29 @@ fn apply_event(state: &mut State, event: UiEvent) {
                 state.sessions[0].id.clone()
             };
             if target != previous || state.messages.is_empty() {
+                state
+                    .drafts
+                    .insert(previous.clone(), state.draft.text.clone());
                 state.session = target.clone();
+                let draft = state.drafts.get(&target).cloned().unwrap_or_default();
+                state.draft = TextEdit::new(draft);
+                state.draft.focused = true;
                 state.messages.clear();
                 state.stream_index = None;
+                state.activity.clear();
+                state.copied = None;
+                state.status = String::from("Ready");
                 load_history(state, target);
             }
             state.status = String::from("Ready");
         }
-        UiEvent::Sessions(Err(error)) => {
-            state.status = format!("Bridge offline: {error}");
+        UiEvent::Sessions {
+            result: Err(error),
+            quiet,
+        } => {
+            if !quiet {
+                state.status = format!("Bridge offline: {error}");
+            }
         }
         UiEvent::History(session, Ok(history)) => {
             if session != state.session {
@@ -263,6 +364,8 @@ fn apply_event(state: &mut State, event: UiEvent) {
                 })
                 .collect();
             state.stream_index = None;
+            state.activity.clear();
+            state.copied = None;
             state.status = String::from("Ready");
         }
         UiEvent::History(session, Err(error)) => {
@@ -285,13 +388,64 @@ fn apply_event(state: &mut State, event: UiEvent) {
             }
             state.status = String::from("Generating…");
         }
-        UiEvent::Stream(StreamEvent::ToolCall { name, .. }) => {
-            state.status = format!("Tool: {name}");
+        UiEvent::Stream(StreamEvent::ToolCall { name, arguments }) => {
+            let label = if name.is_empty() {
+                String::from("tool")
+            } else {
+                name.clone()
+            };
+            state.status = format!("Tool: {label}");
+            state.activity.push(ToolActivity {
+                name: label,
+                detail: truncate_chars(&arguments, 80),
+                done: false,
+            });
         }
         UiEvent::Stream(StreamEvent::ToolProgress { name, text }) => {
+            let label = if name.is_empty() {
+                String::from("tool")
+            } else {
+                name.clone()
+            };
+            if let Some(entry) = state
+                .activity
+                .iter_mut()
+                .rev()
+                .find(|entry| entry.name == label && !entry.done)
+            {
+                entry.detail = truncate_chars(&text, 120);
+            } else {
+                state.activity.push(ToolActivity {
+                    name: label,
+                    detail: truncate_chars(&text, 120),
+                    done: false,
+                });
+            }
             state.status = format!("{name}: {text}");
         }
-        UiEvent::Stream(StreamEvent::ToolResult { name, .. }) => {
+        UiEvent::Stream(StreamEvent::ToolResult { name, text }) => {
+            let label = if name.is_empty() {
+                String::from("tool")
+            } else {
+                name.clone()
+            };
+            if let Some(entry) = state
+                .activity
+                .iter_mut()
+                .rev()
+                .find(|entry| entry.name == label && !entry.done)
+            {
+                entry.done = true;
+                if !text.is_empty() {
+                    entry.detail = format!("done: {}", truncate_chars(&text, 90));
+                }
+            } else {
+                state.activity.push(ToolActivity {
+                    name: label,
+                    detail: truncate_chars(&text, 120),
+                    done: true,
+                });
+            }
             state.status = format!("{name} done");
         }
         UiEvent::Stream(StreamEvent::Done { text }) => {
@@ -306,9 +460,13 @@ fn apply_event(state: &mut State, event: UiEvent) {
                     error: false,
                 });
             }
+            for entry in &mut state.activity {
+                entry.done = true;
+            }
             state.running = false;
             state.stream_index = None;
             state.status = String::from("Ready");
+            refresh_sessions(state, true);
         }
         UiEvent::Stream(StreamEvent::Error { message, cancelled }) => {
             state.running = false;
@@ -323,6 +481,7 @@ fn apply_event(state: &mut State, event: UiEvent) {
                 });
                 state.status = format!("Error: {message}");
             }
+            refresh_sessions(state, true);
         }
         UiEvent::Cancel(Ok(())) => {}
         UiEvent::Cancel(Err(error)) => {
@@ -364,19 +523,82 @@ mod tests {
 
     #[test]
     fn shell_renders_sessions_and_composer() {
-        let mut rt = Runtime::new(
-            ready_state(),
-            view::view,
-            (960.0, 640.0),
-            Env::new(true, 2.0),
-        );
+        let mut state = ready_state();
+        state.messages.push(ChatMessage {
+            user: false,
+            text: String::from("hello back"),
+            error: false,
+        });
+        state.activity.push(ToolActivity {
+            name: String::from("read"),
+            detail: String::from("reading"),
+            done: false,
+        });
+        let mut rt = Runtime::new(state, view::view, (960.0, 640.0), Env::new(true, 2.0));
         rt.frame(0.0);
         assert!(rt.find("toolbar").is_some());
         assert!(rt.find("sidebar").is_some());
+        assert!(rt.find("new-chat").is_some());
         assert!(rt.find("transcript").is_some());
+        assert!(rt.find("activity").is_some());
+        assert!(rt.find("copy-1").is_some());
         assert!(rt.find("composer").is_some());
         assert!(rt.find("send").is_some());
         assert!(rt.find("refresh").is_some());
+    }
+
+    #[test]
+    fn new_chat_clears_transcript_and_preserves_draft() {
+        let mut state = ready_state();
+        state.draft = TextEdit::new("draft for s1");
+        crate::new_chat(&mut state);
+        assert!(state.session.starts_with("chat-"));
+        assert!(state.messages.is_empty());
+        assert!(state.activity.is_empty());
+        assert!(state.draft.text.is_empty());
+        assert_eq!(
+            state.drafts.get("s1").map(String::as_str),
+            Some("draft for s1")
+        );
+    }
+
+    #[test]
+    fn tool_events_populate_and_finish_activity_card() {
+        let mut state = ready_state();
+        state.running = true;
+        apply_event(
+            &mut state,
+            UiEvent::Stream(StreamEvent::ToolCall {
+                name: String::from("read"),
+                arguments: String::from("{\"path\":\"a\"}"),
+            }),
+        );
+        apply_event(
+            &mut state,
+            UiEvent::Stream(StreamEvent::ToolProgress {
+                name: String::from("read"),
+                text: String::from("scanning"),
+            }),
+        );
+        assert_eq!(
+            state.activity,
+            vec![ToolActivity {
+                name: String::from("read"),
+                detail: String::from("scanning"),
+                done: false,
+            }]
+        );
+        apply_event(
+            &mut state,
+            UiEvent::Stream(StreamEvent::ToolResult {
+                name: String::from("read"),
+                text: String::from("ok"),
+            }),
+        );
+        assert_eq!(state.activity.len(), 1);
+        assert!(state.activity[0].done);
+        assert_eq!(state.activity[0].detail, "done: ok");
+        assert_eq!(state.status, "read done");
     }
 
     #[test]

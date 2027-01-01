@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Audit pinned dependency/tool versions against upstream releases and Cargo.lock updates.
 // Usage: node scripts/audit-version-drift.js [--output FILE]
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
@@ -9,6 +10,8 @@ const repo = path.resolve(__dirname, '..');
 const GITHUB_API = 'https://api.github.com';
 const CRATES_API = 'https://crates.io/api/v1/crates';
 const NODE_INDEX = 'https://nodejs.org/dist/index.json';
+const MAVEN_CENTRAL = 'https://repo1.maven.org/maven2';
+const KOTLIN_COMPILER_METADATA = `${MAVEN_CENTRAL}/org/jetbrains/kotlin/kotlin-compiler-embeddable/maven-metadata.xml`;
 
 const installerTools = [
   { file: 'scripts/install-actionlint.sh', label: 'actionlint', repo: 'rhysd/actionlint' },
@@ -90,6 +93,62 @@ function parseInstallerScript(text) {
   if (!version) throw new Error('installer is missing an x.y.z version pin');
   if (!sha256) throw new Error('installer is missing a 64-char SHA-256 pin');
   return { version: version[1], sha256: sha256[1] };
+}
+
+function parseAndroidApkKotlinPins(text) {
+  const source = String(text || '');
+  const versionMatch = source.match(
+    /const KOTLIN_HOME_VERSION = '([0-9]+\.[0-9]+\.[0-9]+)';/,
+  );
+  if (!versionMatch) throw new Error('android-apk-check.js is missing KOTLIN_HOME_VERSION');
+  const version = versionMatch[1];
+  const jars = [];
+  for (const match of source.matchAll(
+    /file:\s*'([^']+)',\s*url:\s*'(https:\/\/repo1\.maven\.org\/maven2\/[^']+\.jar)',\s*sha256:\s*'([0-9a-f]{64})'/g,
+  )) {
+    jars.push({ file: match[1], url: match[2], sha256: match[3] });
+  }
+  if (jars.length !== 7) {
+    throw new Error(`android-apk-check.js must pin 7 Maven jars, found ${jars.length}`);
+  }
+  for (const key of ['file', 'url', 'sha256']) {
+    if (new Set(jars.map((jar) => jar[key])).size !== jars.length) {
+      throw new Error(`android-apk-check.js has duplicate jar ${key} entries`);
+    }
+  }
+  const compiler = jars.find((jar) => jar.file.includes('kotlin-compiler-embeddable'));
+  if (!compiler) {
+    throw new Error('android-apk-check.js is missing kotlin-compiler-embeddable');
+  }
+  const compilerVersion = compiler.url.match(/\/kotlin-compiler-embeddable\/([^/]+)\//);
+  if (!compilerVersion || compilerVersion[1] !== version) {
+    throw new Error(
+      `android-apk-check.js compiler URL version does not match KOTLIN_HOME_VERSION ${version}`,
+    );
+  }
+  for (const suffix of ['kotlin-stdlib.jar', 'kotlin-reflect.jar', 'kotlin-script-runtime.jar']) {
+    const jar = jars.find((entry) => entry.file.endsWith(suffix));
+    if (!jar || !jar.url.includes(`/${version}/`)) {
+      throw new Error(
+        `android-apk-check.js ${suffix} URL does not match KOTLIN_HOME_VERSION ${version}`,
+      );
+    }
+  }
+  return { version, jars };
+}
+
+function parseMavenStableVersion(xml) {
+  const versions = [...String(xml || '').matchAll(/<version>([^<]+)<\/version>/g)]
+    .map((match) => match[1].trim())
+    .filter((version) => /^\d+\.\d+\.\d+$/.test(version));
+  if (versions.length === 0) {
+    throw new Error('Maven metadata has no stable x.y.z versions');
+  }
+  let latest = versions[0];
+  for (const version of versions.slice(1)) {
+    if (compareVersions(version, latest) > 0) latest = version;
+  }
+  return latest;
 }
 
 function isFullSemver(value) {
@@ -293,6 +352,30 @@ function renderReport({ generatedAt, updates, checks, errors }) {
     for (const error of errors) lines.push(`- ${error}`);
   }
   return `${lines.join('\n')}\n`;
+}
+
+async function fetchBytes(url, { timeoutMs = 120000, attempts = 3 } = {}) {
+  let lastError;
+  for (let attempt = 1; attempt <= attempts; attempt += 1) {
+    try {
+      const response = await fetch(url, {
+        headers: { 'User-Agent': 'mote-version-audit' },
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      if (!response.ok) {
+        const error = new Error(`HTTP ${response.status} for ${url}`);
+        error.status = response.status;
+        throw error;
+      }
+      return Buffer.from(await response.arrayBuffer());
+    } catch (error) {
+      lastError = error;
+      const retryable = !error.status || error.status === 429 || error.status >= 500;
+      if (!retryable || attempt === attempts) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 500 * attempt));
+    }
+  }
+  throw lastError;
 }
 
 async function fetchJson(url, { token = null, timeoutMs = 20000, attempts = 3 } = {}) {
@@ -529,6 +612,57 @@ async function main() {
     errors.push(`rust-toolchain.toml: ${error.message}`);
   }
 
+  try {
+    const pins = parseAndroidApkKotlinPins(
+      read('examples/mote-chat-rune/scripts/android-apk-check.js'),
+    );
+    const metadata = (await fetchBytes(KOTLIN_COMPILER_METADATA, { timeoutMs: 30000 })).toString(
+      'utf8',
+    );
+    const latest = parseMavenStableVersion(metadata);
+    const upToDate = compareVersions(pins.version, latest) >= 0;
+    checks.push({
+      label: 'Kotlin compiler (Android APK check)',
+      pinned: pins.version,
+      latest,
+      upToDate,
+    });
+    if (!upToDate) {
+      updates.push(`Kotlin compiler (Android APK check): ${pins.version} -> ${latest}`);
+    }
+    const results = await Promise.all(
+      pins.jars.map(async (jar) => {
+        try {
+          const bytes = await fetchBytes(jar.url);
+          const sha256 = crypto.createHash('sha256').update(bytes).digest('hex');
+          return { jar, sha256, error: null };
+        } catch (error) {
+          return { jar, sha256: null, error: error.message };
+        }
+      }),
+    );
+    let verified = 0;
+    for (const result of results) {
+      if (result.error) {
+        errors.push(`Kotlin jar ${result.jar.file}: ${result.error}`);
+      } else if (result.sha256 !== result.jar.sha256) {
+        errors.push(
+          `Kotlin jar ${result.jar.file}: SHA-256 mismatch (pinned ${result.jar.sha256}, Maven ${result.sha256})`,
+        );
+      } else {
+        verified += 1;
+      }
+    }
+    checks.push({
+      label: 'Kotlin APK check jar checksums',
+      pinned: `${verified}/${pins.jars.length}`,
+      latest: 'Maven Central SHA-256',
+      upToDate: verified === pins.jars.length,
+    });
+  } catch (error) {
+    errors.push(`Kotlin APK check: ${error.message}`);
+  }
+
   const report = renderReport({
     generatedAt: process.env.AUDIT_GENERATED_AT || new Date().toISOString(),
     updates,
@@ -548,8 +682,10 @@ module.exports = {
   evaluateActionPin,
   nonVersionActionCommentAllowlist,
   normalizeVersion,
+  parseAndroidApkKotlinPins,
   parseCargoDryRun,
   parseInstallerScript,
+  parseMavenStableVersion,
   parseWorkflowActionPins,
   parseWorkflowToolPins,
   renderReport,

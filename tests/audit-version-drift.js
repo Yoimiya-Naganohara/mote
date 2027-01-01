@@ -4,8 +4,10 @@ const {
   evaluateActionPin,
   nonVersionActionCommentAllowlist,
   normalizeVersion,
+  parseAndroidApkKotlinPins,
   parseCargoDryRun,
   parseInstallerScript,
+  parseMavenStableVersion,
   parseWorkflowActionPins,
   parseWorkflowToolPins,
   renderReport,
@@ -323,6 +325,82 @@ const mismatchedSha = evaluateActionPin(checkoutPin, {
 });
 if (mismatchedSha.upToDate || !mismatchedSha.update.includes('7.0.1')) {
   throw new Error('evaluateActionPin must flag SHA pin mismatches against the latest tag');
+}
+
+const jarFixture = (version, overrides = {}) =>
+  [
+    `const KOTLIN_HOME_VERSION = '${version}';`,
+    'const kotlinJars = [',
+    `  { file: 'compiler/kotlin-compiler-embeddable-${version}.jar',`,
+    `    url: 'https://repo1.maven.org/maven2/org/jetbrains/kotlin/kotlin-compiler-embeddable/${version}/kotlin-compiler-embeddable-${version}.jar',`,
+    `    sha256: '${overrides.compiler ?? '1'.repeat(64)}' },`,
+    `  { file: 'lib/kotlin-stdlib.jar',`,
+    `    url: 'https://repo1.maven.org/maven2/org/jetbrains/kotlin/kotlin-stdlib/${version}/kotlin-stdlib-${version}.jar',`,
+    `    sha256: '${'2'.repeat(64)}' },`,
+    `  { file: 'lib/kotlin-reflect.jar',`,
+    `    url: 'https://repo1.maven.org/maven2/org/jetbrains/kotlin/kotlin-reflect/${version}/kotlin-reflect-${version}.jar',`,
+    `    sha256: '${'3'.repeat(64)}' },`,
+    `  { file: 'lib/kotlin-script-runtime.jar',`,
+    `    url: 'https://repo1.maven.org/maven2/org/jetbrains/kotlin/kotlin-script-runtime/${version}/kotlin-script-runtime-${version}.jar',`,
+    `    sha256: '${'4'.repeat(64)}' },`,
+    `  { file: 'lib/kotlinx-coroutines-core-jvm-1.8.0.jar',`,
+    `    url: 'https://repo1.maven.org/maven2/org/jetbrains/kotlinx/kotlinx-coroutines-core-jvm/1.8.0/kotlinx-coroutines-core-jvm-1.8.0.jar',`,
+    `    sha256: '${'5'.repeat(64)}' },`,
+    `  { file: 'lib/trove4j-1.0.20200330.jar',`,
+    `    url: 'https://repo1.maven.org/maven2/org/jetbrains/intellij/deps/trove4j/1.0.20200330/trove4j-1.0.20200330.jar',`,
+    `    sha256: '${'6'.repeat(64)}' },`,
+    `  { file: 'lib/annotations-13.0.jar',`,
+    `    url: 'https://repo1.maven.org/maven2/org/jetbrains/annotations/13.0/annotations-13.0.jar',`,
+    `    sha256: '${'7'.repeat(64)}' },`,
+    '];',
+  ].join('\n');
+const parsedKotlin = parseAndroidApkKotlinPins(jarFixture('2.5.0'));
+if (parsedKotlin.version !== '2.5.0' || parsedKotlin.jars.length !== 7) {
+  throw new Error('parseAndroidApkKotlinPins must parse version and seven jars');
+}
+if (parsedKotlin.jars[0].sha256 !== '1'.repeat(64)) {
+  throw new Error('parseAndroidApkKotlinPins must retain pinned checksums');
+}
+for (const [sample, label] of [
+  [jarFixture('2.5.0', { compiler: '2'.repeat(64) }), 'duplicate hash'],
+  [jarFixture('2.5.0').replace('2.5.0/kotlin-compiler-embeddable', '2.4.0/kotlin-compiler-embeddable'), 'compiler URL version mismatch'],
+  [
+    jarFixture('2.5.0')
+      .split('\n')
+      .filter(
+        (line) =>
+          !line.includes('annotations-13.0.jar') &&
+          !line.includes('annotations/13.0/annotations-13.0.jar'),
+      )
+      .join('\n'),
+    'wrong jar count',
+  ],
+]) {
+  let rejected = false;
+  try {
+    parseAndroidApkKotlinPins(sample);
+  } catch {
+    rejected = true;
+  }
+  if (!rejected) {
+    throw new Error(`parseAndroidApkKotlinPins must reject ${label}`);
+  }
+}
+if (
+  parseMavenStableVersion(
+    '<metadata><versioning><release>2.5.20-Beta1</release><versions><version>2.4.21</version><version>2.5.0</version><version>2.5.20-Beta1</version><version>2.5.20-RC</version></versions></versioning></metadata>',
+  ) !== '2.5.0'
+) {
+  throw new Error('parseMavenStableVersion must select the highest stable x.y.z version');
+}
+let noStableRejected = false;
+try {
+  parseMavenStableVersion('<metadata><versions><version>2.5.20-Beta1</version></versions></metadata>');
+} catch {
+  noStableRejected = true;
+}
+if (!noStableRejected) {
+  throw new Error('parseMavenStableVersion must reject metadata with no stable version');
 }
 
 console.log('VERSION_DRIFT_AUDIT_TEST_OK');

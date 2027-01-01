@@ -160,4 +160,48 @@ if (
   fail('examples/mote-chat-rune/.rune-pin.json does not match the workspace Rune pin');
 }
 
+const androidApkScript = read('examples/mote-chat-rune/scripts/android-apk-check.js');
+const kotlinVersionMatch = androidApkScript.match(
+  /const KOTLIN_HOME_VERSION = '([0-9]+\.[0-9]+\.[0-9]+)';/,
+);
+if (!kotlinVersionMatch) {
+  fail('android-apk-check.js must pin KOTLIN_HOME_VERSION as x.y.z');
+}
+const kotlinVersion = kotlinVersionMatch[1];
+const kotlinJars = [...androidApkScript.matchAll(
+  /file:\s*'([^']+)',\s*url:\s*'(https:\/\/repo1\.maven\.org\/maven2\/[^']+\.jar)',\s*sha256:\s*'([0-9a-f]{64})'/g,
+)].map((match) => ({ file: match[1], url: match[2], sha256: match[3] }));
+if (kotlinJars.length !== 7) {
+  fail(`android-apk-check.js must pin 7 Maven jars, found ${kotlinJars.length}`);
+}
+for (const key of ['file', 'url', 'sha256']) {
+  if (new Set(kotlinJars.map((jar) => jar[key])).size !== kotlinJars.length) {
+    fail(`android-apk-check.js has duplicate Kotlin jar ${key}`);
+  }
+}
+const kotlinCompilerJar = kotlinJars.find((jar) =>
+  jar.file.includes('kotlin-compiler-embeddable'),
+);
+if (
+  !kotlinCompilerJar ||
+  !kotlinCompilerJar.url.includes(
+    `/kotlin-compiler-embeddable/${kotlinVersion}/kotlin-compiler-embeddable-${kotlinVersion}.jar`,
+  )
+) {
+  fail('android-apk-check.js compiler jar URL does not match KOTLIN_HOME_VERSION');
+}
+for (const suffix of ['kotlin-stdlib.jar', 'kotlin-reflect.jar', 'kotlin-script-runtime.jar']) {
+  const jar = kotlinJars.find((entry) => entry.file.endsWith(suffix));
+  if (!jar || !jar.url.includes(`/${kotlinVersion}/${suffix.replace('.jar', `-${kotlinVersion}.jar`)}`)) {
+    fail(`android-apk-check.js ${suffix} URL does not match KOTLIN_HOME_VERSION ${kotlinVersion}`);
+  }
+}
+if (!readme.includes(`Kotlin ${kotlinVersion}`)) {
+  fail(`README.md Kotlin Android check version does not match ${kotlinVersion}`);
+}
+const runeReadme = read('examples/mote-chat-rune/README.md');
+if (!runeReadme.includes(`Kotlin ${kotlinVersion}`)) {
+  fail(`examples/mote-chat-rune/README.md Kotlin version does not match ${kotlinVersion}`);
+}
+
 console.log('REPO_CONSISTENCY_TEST_OK');

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.49 — 2027-01-01
+
+### Security
+- Extend repository consistency and dependency-drift auditing to the Android APK toolchain: `tests/repo-consistency.js` validates `android-apk-check.js` `KOTLIN_HOME_VERSION`, seven unique Maven jar URLs/hashes, Kotlin artifact URL version matching and README Kotlin version references; `scripts/audit-version-drift.js` parses the same pins, selects the highest stable Kotlin version from Maven Central metadata, downloads all seven Maven jars and verifies their SHA-256 (`7/7`) with update hints/errors; add offline parser and Maven metadata fixture tests plus workflow-pins assertions.
+
 ## 0.3.48 — 2027-01-01
 
 ### Added

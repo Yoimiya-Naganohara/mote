@@ -1230,6 +1230,11 @@ for (const required of [
   'parseWorkflowActionPins',
   'selectLatestActionVersion',
   'evaluateActionPin',
+  'parseAndroidApkKotlinPins',
+  'parseMavenStableVersion',
+  'Kotlin APK check jar checksums',
+  'Kotlin compiler (Android APK check)',
+  'maven-metadata.xml',
   '/releases/latest',
   '/tags?per_page=100',
   'workflow action',
@@ -1255,6 +1260,11 @@ for (const required of [
   'nonVersionActionCommentAllowlist',
   'missing comment',
   'non-SHA ref',
+  'parseAndroidApkKotlinPins',
+  'parseMavenStableVersion',
+  'duplicate hash',
+  'compiler URL version mismatch',
+  'wrong jar count',
 ]) {
   if (!versionDriftTest.includes(required)) {
     throw new Error(`audit-version-drift helper tests are missing required content: ${required}`);

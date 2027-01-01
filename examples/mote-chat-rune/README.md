@@ -118,7 +118,9 @@ package `com.yoimiya.mote`, launchable activity `dev.rune.RuneActivity`,
 `INTERNET` permission, `arm64-v8a` ABI and verified v2/v3 signatures. It prints
 `ANDROID_APK_CHECK_OK`. The manual `Android APK` workflow
 (`.github/workflows/android-apk.yml`, `workflow_dispatch`) runs the same check
-on `windows-latest`.
+on `windows-latest`. Repository consistency and version-drift audits verify the
+Kotlin 2.5.0 pin, the seven Maven jar SHA-256 hashes and README references, and
+compare the Kotlin version against Maven Central's highest stable release.
 
 ## Rune pin
 

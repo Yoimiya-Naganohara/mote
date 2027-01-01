@@ -9,6 +9,10 @@ publish = false
 name = "mote-chat-rune"
 path = "src/main.rs"
 
+[package.metadata.cargo-machete]
+# src/main.rs calls the `app` crate through its `mote_chat_rune` library alias.
+ignored = ["app"]
+
 [features]
 hot = ["app/hot"]
 

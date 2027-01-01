@@ -311,12 +311,9 @@ fn devtools_persistent_worker_reads_writes_and_runs_shell() {
         20000,
     )
     .expect("sh cwd");
-    assert!(
-        pwd.trim()
-            .eq_ignore_ascii_case(dir.to_string_lossy().trim()),
-        "{pwd:?} vs {:?}",
-        dir.to_string_lossy()
-    );
+    let actual_cwd = fs::canonicalize(pwd.trim()).expect("canonical cwd");
+    let expected_cwd = fs::canonicalize(&dir).expect("canonical dir");
+    assert_eq!(actual_cwd, expected_cwd, "{pwd:?} vs {:?}", dir);
     // A failing command is an error and the worker recovers for the next call.
     let error = run_tool(
         &sh_manifest,

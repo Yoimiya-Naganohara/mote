@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.47 — 2027-01-01
+
+### Added
+- Solidify the Windows Rune client end-to-end smoke test in `examples/mote-chat-rune/scripts/e2e-smoke.js` with fixtures (`provider-e2e.js`, `script-send.json`, `script-cancel.json`): spawns a random-token local `http-bridge.js` over a temporary `MOTE_HOME`, drives the built Rune client headlessly with `--script --realtime --tree`, asserts send/streamed reply, history reload and cancel partial reply (`Cancelled`), and cleans up process trees/temp files. Add manual `Rune Smoke` workflow (Windows, locked root/example builds and app tests) with workflow-pins policy checks and README instructions.
+
 ## 0.3.46 — 2027-01-01
 
 ### Added

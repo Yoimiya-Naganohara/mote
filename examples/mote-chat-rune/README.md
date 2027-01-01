@@ -59,18 +59,40 @@ development path; use a token/TLS bridge before exposing it beyond loopback.
 ## Verify
 
 ```sh
-cargo test --manifest-path examples/mote-chat-rune/Cargo.toml -p app
+cargo test --locked --manifest-path examples/mote-chat-rune/Cargo.toml -p app
 ```
 
 The offline `bridge` tests use a local mock HTTP/SSE server and do not require a
 running `mote` process.
 
-The Windows UI can also be driven headlessly against a real local bridge:
+## Automated end-to-end smoke
+
+Build both executables, then run the repeatable smoke script:
+
+```sh
+cargo build --locked
+cargo build --locked --manifest-path examples/mote-chat-rune/Cargo.toml
+node examples/mote-chat-rune/scripts/e2e-smoke.js \
+  --mote-bin target/debug/mote.exe \
+  --app-bin examples/mote-chat-rune/target/debug/mote-chat-rune.exe
+```
+
+The script creates an isolated temporary `MOTE_HOME` and deterministic provider,
+starts `examples/http-bridge.js` on an ephemeral localhost port with a random
+bearer token, drives `mote-chat-rune` headlessly with
+`--script --realtime --tree`, and asserts:
+
+- send/streaming: user `hello e2e` and assistant `echo: hello e2e` appear, status `Ready`
+- history/cancel: the previous reply reloads via `/sessions/export`, `slow cancel` starts, the second send tap stops it, partial `chunk0...` reply is retained and status is `Cancelled`
+
+It prints `RUNE_E2E_SMOKE_OK` and cleans up processes/temp files. The manual
+`Rune Smoke` workflow (`.github/workflows/rune-smoke.yml`, `workflow_dispatch`)
+runs the same build, helper tests and smoke on `windows-latest`.
+
+The Windows UI can also be driven manually with
 `mote-chat-rune.exe --script script.json --realtime --duration 4 --tree tree.json`.
 The script focuses `draft`, types text, and taps `send` (which becomes the stop
-button while a turn is running). With a deterministic provider, the tree
-asserts the streamed reply, loaded history, and cancelled partial reply
-(`status` shows `Cancelled`).
+button while a turn is running).
 
 Android packaging was verified with `rune android build --abi arm64-v8a` using
 Android SDK/NDK, JDK, and a Kotlin compiler at `KOTLIN_HOME` (or `kotlinc` on

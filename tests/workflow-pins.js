@@ -394,6 +394,7 @@ const rustToolchainByJob = {
   'security.yml:audit': { toolchain: rustToolchainVersion, components: null },
   'security.yml:deny': { toolchain: rustToolchainVersion, components: null },
   'security.yml:version-drift': { toolchain: rustToolchainVersion, components: null },
+  'rune-smoke.yml:rune-smoke': { toolchain: rustToolchainVersion, components: null },
 };
 const rustToolchainJobUses = new Map();
 for (const file of files) {
@@ -465,6 +466,7 @@ const nodeJobs = new Set([
   'release.yml:publish',
   'security.yml:policy',
   'security.yml:version-drift',
+  'rune-smoke.yml:rune-smoke',
 ]);
 const setupNodeJobUses = new Map();
 for (const file of files) {
@@ -544,6 +546,7 @@ const expectedJobPermissions = {
   'security.yml:version-drift': { contents: 'read' },
   'security.yml:policy': { contents: 'read' },
   'security.yml:secret-scan': { contents: 'read' },
+  'rune-smoke.yml:rune-smoke': { contents: 'read' },
   'release.yml:verify-version': { contents: 'read' },
   'release.yml:package': { attestations: 'write', contents: 'read', 'id-token': 'write' },
   'release.yml:publish': { attestations: 'write', contents: 'write', 'id-token': 'write' },
@@ -1001,6 +1004,68 @@ for (const required of [
 ]) {
   if (!codeql.includes(required)) {
     throw new Error(`codeql workflow is missing required content: ${required}`);
+  }
+}
+
+const runeSmokePath = path.join(workflowDir, 'rune-smoke.yml');
+if (!fs.existsSync(runeSmokePath)) {
+  throw new Error('.github/workflows/rune-smoke.yml is missing');
+}
+const runeSmoke = fs.readFileSync(runeSmokePath, 'utf8').replace(/\r\n/g, '\n');
+const runeSmokeTriggers = readTriggers(runeSmoke.split('\n'), 'rune-smoke.yml');
+if (
+  runeSmokeTriggers.length !== 1 ||
+  runeSmokeTriggers[0] !== 'workflow_dispatch'
+) {
+  throw new Error('rune-smoke workflow must run only on workflow_dispatch');
+}
+for (const required of [
+  'runs-on: windows-latest',
+  'run: cargo build --locked',
+  'cargo test --locked --manifest-path examples/mote-chat-rune/Cargo.toml -p app',
+  'cargo build --locked --manifest-path examples/mote-chat-rune/Cargo.toml',
+  'node examples/mote-chat-rune/scripts/e2e-smoke.js --mote-bin target/debug/mote.exe --app-bin examples/mote-chat-rune/target/debug/mote-chat-rune.exe',
+]) {
+  if (!runeSmoke.includes(required)) {
+    throw new Error(`rune-smoke workflow is missing required content: ${required}`);
+  }
+}
+const runeSmokeScriptPath = path.join(
+  repo,
+  'examples',
+  'mote-chat-rune',
+  'scripts',
+  'e2e-smoke.js',
+);
+if (!fs.existsSync(runeSmokeScriptPath)) {
+  throw new Error('examples/mote-chat-rune/scripts/e2e-smoke.js is missing');
+}
+const runeSmokeScript = fs.readFileSync(runeSmokeScriptPath, 'utf8');
+for (const required of [
+  'RUNE_E2E_SMOKE_OK',
+  'http-bridge.js',
+  'provider-e2e.js',
+  'script-send.json',
+  'script-cancel.json',
+  '--realtime',
+  '--tree',
+  'MOTE_BRIDGE_TOKEN',
+  'echo: hello e2e',
+  'slow cancel',
+  'chunk0',
+  'Cancelled',
+]) {
+  if (!runeSmokeScript.includes(required)) {
+    throw new Error(`Rune end-to-end smoke script is missing required content: ${required}`);
+  }
+}
+for (const fixture of [
+  'scripts/fixtures/provider-e2e.js',
+  'scripts/fixtures/script-send.json',
+  'scripts/fixtures/script-cancel.json',
+]) {
+  if (!fs.existsSync(path.join(repo, 'examples', 'mote-chat-rune', fixture))) {
+    throw new Error(`Rune end-to-end smoke fixture is missing: ${fixture}`);
   }
 }
 

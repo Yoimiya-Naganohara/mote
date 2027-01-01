@@ -52,6 +52,12 @@ for (let index = 0; index < args.length; index += 1) {
   }
 }
 
+if (moteBin && !path.isAbsolute(moteBin)) {
+  moteBin = path.resolve(process.cwd(), moteBin);
+}
+if (appBin && !path.isAbsolute(appBin)) {
+  appBin = path.resolve(process.cwd(), appBin);
+}
 moteBin =
   moteBin ||
   firstExisting([
